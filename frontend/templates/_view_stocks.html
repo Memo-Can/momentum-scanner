@@ -7,8 +7,8 @@
       {% if logged_in %}
       <th class="left" data-key="ticker_flag" data-type="text" data-tip="Kendi işaretin (Güvenilir/Sorunlu) ve isteğe bağlı bir not - sadece sen görürsün. 'Sorunlu' işaretli bir hisse otomatik alım-satımda (Sanal Al-Sat) hariç tutulur.">İşaret<span class="arrow"></span></th>
       {% endif %}
-      <th class="left" data-key="_index" data-type="index" data-tip="Resmi BIST30/BIST100 endeks üyeliği - BIST30, BIST100'ün bir alt kümesidir (BIST30'da olan bir hisse otomatik olarak BIST100'de de vardır).">Endeks<span class="arrow"></span></th>
-      <th class="left" data-key="sector" data-type="text" data-tip="Hissenin kısa sektör kodu - Yahoo Finance'in canlı 'sector' alanından türetilir.">Sektör<span class="arrow"></span></th>
+      <th class="left" data-key="_index" data-type="index" data-tip="Endeks üyeliği. BIST: 30 = BIST30, 100 = BIST100 (BIST30, BIST100'ün alt kümesidir). ABD: DOW = Dow 30, NDX = Nasdaq-100, S&P = S&P 500 (bir hisse birden fazlasında olabilir).">Endeks<span class="arrow"></span></th>
+      <th class="left" data-key="sector" data-type="text" data-tip="Hissenin kısa sektör kodu - BIST'te Yahoo Finance'in 'sector' alanından, ABD'de GICS sektöründen türetilir.">Sektör<span class="arrow"></span></th>
       {% if logged_in %}
       <th data-key="score" data-type="score" data-tip="1d, MACD, RSI, BB% ve RS sinyallerinin tek bir konfluens puanında (-5..+5) birleştirilmiş hali: GÜÇLÜ AL(▲▲)/AL(▲)/NÖTR(–)/SAT(▼)/GÜÇLÜ SAT(▼▼). ADX(14), GÜÇLÜ AL/SAT etiketini teyit eden bir güven filtresidir - ADX<20 ise 'güçlü' etiket normal AL/SAT'a düşer.">Skor<span class="arrow"></span></th>
       <th class="left" data-key="score_since" data-type="text" data-tip="Güncel Skor değerine en son ne zaman geçildi - skor değişmediği sürece bu zaman sabit kalır. Hücredeki yazı göreceli ('3 gün önce'), tam tarih/saati görmek için hücrenin üzerine gelebilirsin.">Sinyal Zamanı<span class="arrow"></span></th>
@@ -23,7 +23,7 @@
       <th data-key="day_range_pos" data-type="num" data-tip="Fiyatın, günün dip-zirve aralığındaki yeri (%). %100 = günün zirvesi (alıcı baskın), %0 = günün dibi (satıcı baskın).">GünPoz<span class="arrow"></span></th>
       <th data-key="rsi" data-type="num" data-tip="Wilder RSI(14) değeri (0-100). >=70 aşırı alım, <=30 aşırı satım sayılır; momentum taramasında 50 üzeri boğa teyidi.">RSI<span class="arrow"></span></th>
       <th data-key="bb_percent" data-type="num" data-tip="Bollinger Bantları (20, 2 sigma) içindeki konum (%). 100% = üst bant, 0% = alt bant. Bandın dışına çıkan değer (>100%/<0%), hacimle birlikteyse güçlü kırılım sayılabilir.">BB%<span class="arrow"></span></th>
-      <th data-key="rel_strength" data-type="num" data-tip="Göreceli güç: hissenin günlük % değişimi eksi BIST100 endeksinin (XU100) günlük % değişimi. |RS| < 0.5 NÖTR sayılır.">RS<span class="arrow"></span></th>
+      <th data-key="rel_strength" data-type="num" data-tip="Göreceli güç: hissenin günlük % değişimi eksi piyasa endeksinin günlük % değişimi (BIST'te BIST100/XU100, ABD'de S&P 500). |RS| < 0.5 NÖTR sayılır.">RS<span class="arrow"></span></th>
       <th data-key="day_stop" data-type="num" data-tip="ATR(14)x1.5 mesafeli, Skor'un yönüne (AL/SAT) göre gün içi (day trade) stop-loss fiyatı. Skor NÖTR ise gösterilmez.">GünStop<span class="arrow"></span></th>
       <th data-key="day_target" data-type="num" data-tip="Gün içi hedef fiyat - stop mesafesinin 3 katı uzaklıkta (risk:ödül ~1:3).">GünHedef<span class="arrow"></span></th>
       <th data-key="swing_stop" data-type="num" data-tip="ATR(14)x3.0 mesafeli, birkaç gün/hafta taşınacak swing pozisyonlar için stop-loss fiyatı. Sanal Al-Sat'ın otomatik alımlarının stop/hedefi de budur.">SwStop<span class="arrow"></span></th>
@@ -106,11 +106,25 @@ let currentPage = 1;
 // GIZLI olmasiydi (Endeks sutunu yoktu) - artik Endeks sutunu HER ZAMAN
 // gorunur/seffaf, bu filtre SADECE kullanicinin gormek istedigi alt kumeyi
 // SECMESINE yariyor, eski "gizli mantik" sorunu geri gelmiyor.
-let indexFilter = localStorage.getItem('stockIndexFilter') || 'ALL';
+// 2026-12-08: piyasa basina AYRI secenekler ve AYRI kayitli secim (BIST/ABD).
+const INDEX_FILTER_OPTIONS = {
+  BIST: [['ALL', 'Hepsi'], ['BIST30', 'BIST 30'], ['BIST100', 'BIST 100']],
+  US: [['ALL', 'Hepsi'], ['DOW30', 'Dow 30'], ['NDX100', 'Nasdaq-100'], ['SP500', 'S&P 500']],
+};
+function indexFilterStorageKey(market) { return market === 'US' ? 'stockIndexFilter_US' : 'stockIndexFilter'; }
+function loadIndexFilter(market) {
+  let v = null;
+  try { v = localStorage.getItem(indexFilterStorageKey(market)); } catch (e) { /* localStorage yok */ }
+  return INDEX_FILTER_OPTIONS[market].some(o => o[0] === v) ? v : 'ALL';
+}
+let indexFilter = loadIndexFilter(scanMarket);
 
 function applyIndexFilter(rows) {
   if (indexFilter === 'BIST30') return rows.filter(r => r.bist30);
   if (indexFilter === 'BIST100') return rows.filter(r => r.bist100);
+  if (indexFilter === 'DOW30') return rows.filter(r => r.dow30);
+  if (indexFilter === 'NDX100') return rows.filter(r => r.ndx100);
+  if (indexFilter === 'SP500') return rows.filter(r => r.sp500);
   return rows;
 }
 
@@ -118,6 +132,13 @@ function applyIndexFilter(rows) {
 // BIST30 HARIC) / '-' (hicbiri). BIST30, BIST100'un alt kumesi oldugu icin
 // bir BIST30 hissesi SADECE '30' gosterir ('100' tekrar yazilmaz).
 function indexDisplayLabel(r) {
+  if (scanMarket === 'US') {
+    const parts = [];
+    if (r.dow30) parts.push('DOW');
+    if (r.ndx100) parts.push('NDX');
+    if (r.sp500) parts.push('S&P');
+    return parts.length ? escapeHtml(parts.join(' · ')) : '-';
+  }
   return r.bist30 ? '30' : (r.bist100 ? '100' : '-');
 }
 
@@ -127,6 +148,9 @@ function indexDisplayLabel(r) {
 // '30 100' dondurur - GORUNEN hucrede bu ikisi tekrar yazilmiyor ama arama
 // ikisini de kapsamali.
 function indexSearchText(r) {
+  if (scanMarket === 'US') {
+    return [r.dow30 ? 'dow' : '', r.ndx100 ? 'ndx nasdaq' : '', r.sp500 ? 's&p sp500' : ''].join(' ');
+  }
   return r.bist30 ? '30 100' : (r.bist100 ? '100' : '');
 }
 
@@ -211,7 +235,10 @@ function renderRows(rows) {
 }
 
 function sortValue(row, key, type) {
-  if (type === 'index') return row.bist30 ? 2 : (row.bist100 ? 1 : 0);
+  if (type === 'index') {
+    if (scanMarket === 'US') return (row.dow30 ? 4 : 0) + (row.ndx100 ? 2 : 0) + (row.sp500 ? 1 : 0);
+    return row.bist30 ? 2 : (row.bist100 ? 1 : 0);
+  }
   if (type === 'score') return SCORE_RANK[row[key]] ?? 0;
   if (type === 'signal') return SIGNAL_RANK[row[key]] ?? 0;
   if (type === 'text') return (row[key] || '').toString();
@@ -306,15 +333,49 @@ function renderTable() {
 // baska bir filtre secmisse) - sayfa ilk acilirken dropdown'u dogru degere
 // getirmek icin bu senkronizasyon GEREKLI.
 const indexFilterSelect = document.getElementById('index-filter-select');
-if (indexFilterSelect) {
+function renderIndexFilterOptions() {
+  if (!indexFilterSelect) return;
+  indexFilterSelect.innerHTML = INDEX_FILTER_OPTIONS[scanMarket]
+    .map(([v, label]) => `<option value="${v}">${escapeHtml(label)}</option>`).join('');
   indexFilterSelect.value = indexFilter;
+}
+if (indexFilterSelect) {
+  renderIndexFilterOptions();
   indexFilterSelect.addEventListener('change', () => {
     indexFilter = indexFilterSelect.value;
-    localStorage.setItem('stockIndexFilter', indexFilter);
+    try { localStorage.setItem(indexFilterStorageKey(scanMarket), indexFilter); } catch (e) { /* yok */ }
     currentPage = 1;
     renderTable();
   });
 }
+
+// BIST/ABD sekme butonlari (2026-12-08). Piyasa degisince tablo bosaltilir,
+// secili hisse/yan panel sifirlanir (ayni kod iki piyasada farkli hisse
+// olabilir), veri yeni piyasa icin cekilir. keepView=true: Sanal Al-Sat
+// ekranindan bir pozisyona tiklanip piyasa degistiginde ekran degismesin.
+function updateScanMarketButtons() {
+  document.querySelectorAll('.scan-market-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.scanMarket === scanMarket);
+  });
+}
+function setScanMarket(market, keepView = false) {
+  if (market === scanMarket) return;
+  scanMarket = market;
+  try { localStorage.setItem('scanMarket', market); } catch (e) { /* yok */ }
+  latestRows = [];
+  currentPage = 1;
+  indexFilter = loadIndexFilter(market);
+  renderIndexFilterOptions();
+  updateScanMarketButtons();
+  if (typeof clearSelectedTicker === 'function') clearSelectedTicker();
+  if (!keepView) showView('stocks');
+  renderTable();
+  refreshRows();
+}
+updateScanMarketButtons();
+document.querySelectorAll('.scan-market-btn').forEach(btn => {
+  btn.addEventListener('click', () => setScanMarket(btn.dataset.scanMarket));
+});
 
 document.querySelectorAll('#pager-controls [data-size]').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -367,9 +428,16 @@ document.querySelectorAll('#head-row th').forEach(th => {
 });
 
 async function refreshRows() {
+  const market = scanMarket;
+  if (!latestRows.length) {
+    document.getElementById('meta').textContent = market === 'US'
+      ? 'ABD verisi yükleniyor (ilk tarama 1-2 dakika sürebilir)...'
+      : 'Yükleniyor...';
+  }
   try {
-    const res = await fetch('/api/rows');
+    const res = await fetch(`/api/rows?market=${market}`);
     const data = await res.json();
+    if (market !== scanMarket) return; // istek surerken piyasa degisti - eski yanit
     latestRows = data.rows || [];
     lastUpdatedAt = data.updated_at || null;
     lastMissingCount = data.missing_count || 0;
@@ -387,7 +455,8 @@ async function refreshRows() {
 // sirasina BAGIMLI olmadan).
 document.addEventListener('DOMContentLoaded', () => {
   refreshRows().then(() => {
-    const hashTicker = location.hash.slice(1);
+    let hashTicker = location.hash.slice(1);
+    if (hashTicker.toLowerCase().startsWith('us-')) hashTicker = hashTicker.slice(3);
     if (hashTicker) selectTicker(hashTicker.toUpperCase());
   });
   setInterval(refreshRows, REFRESH_SECONDS * 1000);

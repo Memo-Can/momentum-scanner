@@ -51,6 +51,16 @@ PAPER_MIN_VOL20 = 0.0213
 PAPER_MAX_POSITIONS_MIN = 1
 PAPER_MAX_POSITIONS_MAX = 50
 PAPER_TRADE_NOTE_MAX_LEN = 250
+# Sanal hesap piyasalari (2026-12-08, BIST/USD sekmeleri). Her piyasanin
+# kendi nakit/baslangic bakiyesi var (ayri hesap tablosu), islemler/equity
+# ayni tablolarda 'market' sutunuyla ayrisir. Otomatik dongu SADECE BIST.
+PAPER_MARKETS = ("BIST", "USD")
+
+
+def _account_table(market: str) -> str:
+    """Piyasanin hesap tablosu - sabit beyaz listeden doner (SQL'e f-string
+    ile gomulmesi bu yuzden guvenli, kullanici girdisi tablo adina ulasamaz)."""
+    return "paper_account_usd" if market == "USD" else "paper_account"
 
 _paper_last_score = {}
 # Rate-limit/veri-eksikligi (Yahoo'dan bir veya daha fazla acik pozisyonun
@@ -59,7 +69,7 @@ _paper_last_score = {}
 # sorun surerken her dongude (5dk'da bir) tekrar tekrar SPAM edilmesin, sorun
 # duzelince (bir sonraki temiz dongude) tekrar False'a donup gelecekte
 # yeniden tetiklenebilsin diye. bkz. run_paper_trading_cycle().
-_paper_price_issue_alert_sent = False
+_paper_price_issue_alert_sent = {}  # market -> bool (2026-12-08: BIST/USD ayri)
 _paper_benchmark_cache = {}  # "data" -> (fetched_at, since_date, pct)
 
 
@@ -90,7 +100,8 @@ def _seed_paper_last_score() -> None:
 _seed_paper_last_score()
 
 
-def run_paper_trading_cycle(rows) -> None:
+def run_paper_trading_cycle(rows, market: str = "BIST", key_prefix: str = "",
+                            min_vol20: float = PAPER_MIN_VOL20, candidate_filter=None) -> None:
     """Sanal para (paper trading) simulasyonunun ana dongusu -
     bist_web.py: _scan_once() tarafindan HER tarama dongusunde
     (BIST_REFRESH_SECONDS) cagrilir, ayni rows (zaten taranmis, Yahoo'ya
@@ -125,7 +136,19 @@ def run_paper_trading_cycle(rows) -> None:
        sorunu) o pozisyon SIFIR degil kendi allocation'i (K/Z degisimi NOTR)
        ile sayilir, boylece equity'ye yanlislikla cokmus bir deger YAZILMAZ;
        bu durumda ayrica (sorun surerken TEK seferlik) bir Telegram uyarisi
-       gonderilir - bkz. asagidaki price_data_issue/_paper_price_issue_alert_sent."""
+       gonderilir - bkz. asagidaki price_data_issue/_paper_price_issue_alert_sent.
+
+    market/key_prefix/min_vol20/candidate_filter (2026-12-08, ABD sekmesi):
+    AYNI kurallar USD hesabi icin de calisir - ABD taramasi (backend/us/
+    us_web.py) market="USD", key_prefix="US:" (skor hafizasi anahtari),
+    ABD backtest'inden gelen min_vol20 ve bilanco filtresini (candidate_filter:
+    row -> bool, False ise aday atlanir; SADECE vol20/fiyat kontrollerinden
+    GECEN adaylar icin cagrilir, cunku Yahoo'ya istek atabilir) gecirir.
+    Alim/satim kriterleri (buy/sell_criteria) iki piyasada ORTAK
+    (paper_account'tan); nakit/slot/endeks kapsami piyasanin kendi hesap
+    tablosundan. USD'de otomatik ALIM ayrica auto_enabled ile acilir
+    (varsayilan kapali) - kapaliyken cikis kurallari (stop/hedef/sinyal) ve
+    equity kaydi yine calisir."""
     now = datetime.now()
     now_str = now.strftime("%Y-%m-%d %H:%M:%S")
     rows_by_ticker = {r["ticker"]: r for r in rows}
@@ -138,16 +161,23 @@ def run_paper_trading_cycle(rows) -> None:
     with scanner._DB_LOCK:
         conn = scanner.get_db_connection()
         try:
+            account_table = _account_table(market)
+            criteria_row = conn.execute(
+                "SELECT buy_criteria, sell_criteria FROM paper_account WHERE id = 1"
+            ).fetchone()
+            auto_col = "1 AS auto_enabled" if market == "BIST" else "auto_enabled"
             account_row = conn.execute(
-                "SELECT cash, max_positions, buy_criteria, sell_criteria, index_scope FROM paper_account WHERE id = 1"
+                f"SELECT cash, max_positions, index_scope, {auto_col} FROM {account_table} WHERE id = 1"
             ).fetchone()
             cash = account_row["cash"]
             max_positions = account_row["max_positions"]
             # Kullanicinin elle sectigi (2026-11-06'da eklendi, bkz. CLAUDE.md)
             # otomatik alim/satim kriterleri - bos string (hic secim yok)
             # bos set'e donusur, "in" kontrolu dogal olarak hep False olur.
-            buy_zone = set(account_row["buy_criteria"].split(",")) if account_row["buy_criteria"] else set()
-            sell_zone = set(account_row["sell_criteria"].split(",")) if account_row["sell_criteria"] else set()
+            buy_zone = set(criteria_row["buy_criteria"].split(",")) if criteria_row["buy_criteria"] else set()
+            sell_zone = set(criteria_row["sell_criteria"].split(",")) if criteria_row["sell_criteria"] else set()
+            if not account_row["auto_enabled"]:
+                buy_zone = set()  # USD otomatik alim kapali - sadece cikis kurallari calisir
             # Endeks kapsami (BIST30/BIST100/ALL, 2026-11-18'de eklendi, bkz.
             # CLAUDE.md "Endeks kapsami") - SADECE asagidaki candidate
             # dongusunde (YENI alim adayligi) kullanilir, mevcut acik
@@ -172,7 +202,7 @@ def run_paper_trading_cycle(rows) -> None:
             open_positions = [
                 dict(r)
                 for r in conn.execute(
-                    "SELECT * FROM paper_trades WHERE status = 'open'"
+                    "SELECT * FROM paper_trades WHERE status = 'open' AND market = ?", (market,)
                 ).fetchall()
             ]
 
@@ -227,6 +257,7 @@ def run_paper_trading_cycle(rows) -> None:
                         "exit_reason": exit_reason,
                         "pnl": pnl,
                         "timestamp": now_str,
+                        "market": market,
                     })
 
             # 5-slot limiti artik TUM acik pozisyonlari sayar - kaynak
@@ -305,11 +336,11 @@ def run_paper_trading_cycle(rows) -> None:
             # candidate_tickers de dogal olarak o oncelik sirasinda.
             candidates = []
             for row in rows:
-                ticker = row["ticker"]
-                prev = _paper_last_score.get(ticker)
+                last_key = key_prefix + row["ticker"]
+                prev = _paper_last_score.get(last_key)
                 if prev not in buy_zone and row["score"] in buy_zone:
                     candidates.append(row)
-                _paper_last_score[ticker] = row["score"]
+                _paper_last_score[last_key] = row["score"]
 
             free_slots = max_positions - open_count
             for row in candidates:
@@ -327,14 +358,24 @@ def run_paper_trading_cycle(rows) -> None:
                     continue  # kullanici kapsami BIST30'a daraltmis - bu hisse BIST30'da degil
                 if index_scope == "BIST100" and not row.get("bist100"):
                     continue  # BIST100 secimi BIST30'u zaten kapsar (BIST30 ⊆ BIST100)
+                # ABD endeks kapsami (USD hesabi, 2026-12-08) - satirlarda
+                # dow30/ndx100/sp500 bayraklari var (bkz. us_market_data.index_flags).
+                if index_scope == "DOW30" and not row.get("dow30"):
+                    continue
+                if index_scope == "NDX100" and not row.get("ndx100"):
+                    continue
+                if index_scope == "SP500" and not row.get("sp500"):
+                    continue
                 if row.get("swing_stop") is None or row.get("swing_target") is None:
                     continue  # ATR verisi yetersiz - guvenli bir stop/hedef yok
                 vol20 = row.get("vol20")
-                if vol20 is None or vol20 != vol20 or vol20 < PAPER_MIN_VOL20:
+                if vol20 is None or vol20 != vol20 or vol20 < min_vol20:
                     continue  # cok sakin/durgun hisse - backtest'te GUCLU_AL burada edge tasimiyordu
                 price = row["price"]
                 if price != price or price <= 0:
                     continue  # NaN/gecersiz fiyat (data glitch) - bu dongu atlanir
+                if candidate_filter is not None and not candidate_filter(row):
+                    continue  # piyasaya ozel ek filtre (ABD: yaklasan bilanco)
 
                 allocation = min(per_slot_amount, cash)
                 if allocation <= 0:
@@ -344,9 +385,10 @@ def run_paper_trading_cycle(rows) -> None:
                 conn.execute(
                     """INSERT INTO paper_trades
                            (ticker, status, entry_time, entry_price, shares, allocation,
-                            stop_price, target_price, max_hold_until, source)
-                       VALUES (?, 'open', ?, ?, ?, ?, ?, ?, ?, 'auto')""",
-                    (ticker, now_str, price, shares, allocation, row["swing_stop"], row["swing_target"], max_hold_until),
+                            stop_price, target_price, max_hold_until, source, market)
+                       VALUES (?, 'open', ?, ?, ?, ?, ?, ?, ?, 'auto', ?)""",
+                    (ticker, now_str, price, shares, allocation, row["swing_stop"], row["swing_target"],
+                     max_hold_until, market),
                 )
                 cash -= allocation
                 held_tickers.add(ticker)
@@ -358,9 +400,10 @@ def run_paper_trading_cycle(rows) -> None:
                     "shares": shares,
                     "allocation": allocation,
                     "timestamp": now_str,
+                    "market": market,
                 })
 
-            conn.execute("UPDATE paper_account SET cash = ? WHERE id = 1", (cash,))
+            conn.execute(f"UPDATE {account_table} SET cash = ? WHERE id = 1", (cash,))
 
             # Ayni rate-limit duzeltmesi (yukaridaki still_open_value ile AYNI
             # mantik/gerekce) - fiyati bu dongude gelmeyen bir pozisyon
@@ -369,7 +412,9 @@ def run_paper_trading_cycle(rows) -> None:
             # get_paper_summary()'nin equity/total_pnl/unrealized_pnl'ine)
             # yanlislikla cokmus bir deger YAZILMAZ.
             positions_value = 0.0
-            for r in conn.execute("SELECT ticker, shares, allocation FROM paper_trades WHERE status = 'open'").fetchall():
+            for r in conn.execute(
+                "SELECT ticker, shares, allocation FROM paper_trades WHERE status = 'open' AND market = ?", (market,)
+            ).fetchall():
                 row = rows_by_ticker.get(r["ticker"])
                 if row is not None and row["price"] == row["price"]:  # NaN degilse
                     positions_value += row["price"] * r["shares"]
@@ -377,8 +422,8 @@ def run_paper_trading_cycle(rows) -> None:
                     price_data_issue = True
                     positions_value += r["allocation"]
             conn.execute(
-                "INSERT INTO paper_equity_history (timestamp, cash, positions_value, equity) VALUES (?, ?, ?, ?)",
-                (now_str, cash, positions_value, cash + positions_value),
+                "INSERT INTO paper_equity_history (timestamp, cash, positions_value, equity, market) VALUES (?, ?, ?, ?, ?)",
+                (now_str, cash, positions_value, cash + positions_value, market),
             )
 
             conn.commit()
@@ -393,21 +438,20 @@ def run_paper_trading_cycle(rows) -> None:
     # ile AYNI desen). Sorun SURERKEN (her dongude, 5dk'da bir) tekrar tekrar
     # SPAM edilmez - TEK seferlik uyari, sorun duzelince (bir sonraki temiz
     # dongude) bayrak sifirlanir ki ileride tekrar tetiklenebilsin.
-    global _paper_price_issue_alert_sent
     if price_data_issue:
-        if not _paper_price_issue_alert_sent:
+        if not _paper_price_issue_alert_sent.get(market):
             notification.send_health_alert(
-                "Sanal Al-Sat: bir veya daha fazla acik pozisyonun fiyati bu "
+                f"Sanal Al-Sat ({market}): bir veya daha fazla acik pozisyonun fiyati bu "
                 "dongude alinamadi (rate limit veya baska bir veri sorunu "
                 "olabilir). Etkilenen pozisyonlarin K/Z'si bu dongude NOTR "
                 "(degisim yok) kabul edildi, yanlis bir kayip raporlanmadi."
             )
-            _paper_price_issue_alert_sent = True
+            _paper_price_issue_alert_sent[market] = True
     else:
-        _paper_price_issue_alert_sent = False
+        _paper_price_issue_alert_sent[market] = False
 
 
-def get_paper_max_positions() -> int:
+def get_paper_max_positions(market: str = "BIST") -> int:
     """Kullanicinin elle ayarladigi maksimum acik pozisyon slotunu DB'den
     okur (2026-11-06'da eklendi, bkz. CLAUDE.md) - eskiden sabit
     PAPER_MAX_POSITIONS=5 idi, artik Sanal Al-Sat panelinden degistirilebilir.
@@ -416,13 +460,13 @@ def get_paper_max_positions() -> int:
     temizligi GEREKMEZ."""
     conn = scanner.get_db_connection()
     try:
-        row = conn.execute("SELECT max_positions FROM paper_account WHERE id = 1").fetchone()
+        row = conn.execute(f"SELECT max_positions FROM {_account_table(market)} WHERE id = 1").fetchone()
         return row["max_positions"] if row else scanner.PAPER_MAX_POSITIONS
     finally:
         conn.close()
 
 
-def set_paper_max_positions(n: int) -> None:
+def set_paper_max_positions(n: int, market: str = "BIST") -> None:
     """Maksimum acik pozisyon slotunu elle degistirir - 1..50 araliginda
     (cagiran taraf/API bu araligi ayrica dogrulamali, burada da guvenlik
     icin tekrar sinirlanir). Mevcut ACIK pozisyonlara DOKUNULMAZ - slot
@@ -433,35 +477,42 @@ def set_paper_max_positions(n: int) -> None:
     with scanner._DB_LOCK:
         conn = scanner.get_db_connection()
         try:
-            conn.execute("UPDATE paper_account SET max_positions = ? WHERE id = 1", (n,))
+            conn.execute(f"UPDATE {_account_table(market)} SET max_positions = ? WHERE id = 1", (n,))
             conn.commit()
         finally:
             conn.close()
 
 
-def set_paper_cash(amount: float) -> None:
+def set_paper_cash(amount: float, market: str = "BIST") -> None:
     """Sanal nakti elle istenen tutara ayarlar - kullanici Sanal Al-Sat
     panelinden 'Nakit' degerini duzenleyebiliyor. Negatif deger cagiran
-    tarafta (API) reddedilmeli, burada sadece yazilir."""
+    tarafta (API) reddedilmeli, burada sadece yazilir.
+
+    Baz (starting_balance) 0 ise - yani hesap tutar girilmeden sifirlanmissa
+    (bkz. reset_paper_trading) - girilen nakit yeni baslangic bakiyesi de
+    olur; aksi halde tum nakit "kar" gibi gorunurdu."""
+    table = _account_table(market)
     with scanner._DB_LOCK:
         conn = scanner.get_db_connection()
         try:
-            conn.execute("UPDATE paper_account SET cash = ? WHERE id = 1", (amount,))
+            conn.execute(f"UPDATE {table} SET cash = ? WHERE id = 1", (amount,))
+            conn.execute(f"UPDATE {table} SET starting_balance = ? WHERE id = 1 AND starting_balance <= 0", (amount,))
             conn.commit()
         finally:
             conn.close()
 
 
-def reset_paper_trading(starting_balance: float | None = None) -> None:
-    """Sanal al-sat'i sifirlar: ACIK islemler, equity gecmisi ve manuel
-    takip listesi SILINIR. starting_balance VERILIRSE nakit VE
+def reset_paper_trading(starting_balance: float | None = None, market: str = "BIST") -> None:
+    """Sanal al-sat'i (SADECE verilen piyasanin hesabini - BIST/USD,
+    2026-12-08) sifirlar: ACIK islemler ve equity gecmisi SILINIR (manuel
+    takip listesi 2026-12-08'de tamamen kaldirildi). starting_balance VERILIRSE nakit VE
     starting_balance (toplam K/Z'nin olculdugu baz) o degere esitlenir -
     sabit PAPER_STARTING_BALANCE kullanilmaz, kullanici kendi baslangic
     tutarini secebilir. starting_balance VERILMEZSE (None, varsayilan,
     2026-11-12'de eklendi - kullanici istegi: "herseyi sifirladigimizda
-    otomatik olarak nakit girmesine gerek yok") mevcut cash/starting_balance'a
-    HIC DOKUNULMAZ - kullanici artik her sifirlamada yeni bir tutar girmek
-    ZORUNDA degil, sadece ACIK pozisyonlar/gecmis/takip listesi temizlenir.
+    otomatik olarak nakit girmesine gerek yok") nakit VE starting_balance 0'a
+    cekilir (2026-12-08'den beri - "toplam deger ve nakit de silinsin"),
+    kullanici nakti sonra ayrica girer (bkz. set_paper_cash).
     Frontend'de bu, "emin misin" onayi SONRASINDA cagrilir. _paper_last_score
     (hangi ticker'in GUCLU_AL'a yeni gectigini takip eden hafiza) KASITLI
     olarak DOKUNULMAZ - yoksa sifirlama hemen ardindan, zaten GUCLU_AL'da
@@ -474,61 +525,31 @@ def reset_paper_trading(starting_balance: float | None = None) -> None:
     notlari (bkz. note sutunu) kalici bir kayit olarak korunuyor, sadece
     ACIK pozisyonlar (henuz sonuclanmamis, yeni baslangic sermayesiyle
     artik anlamsiz kalan) temizleniyor."""
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    table = _account_table(market)
     with scanner._DB_LOCK:
         conn = scanner.get_db_connection()
         try:
-            conn.execute("DELETE FROM paper_trades WHERE status = 'open'")
-            conn.execute("DELETE FROM paper_equity_history")
-            conn.execute("DELETE FROM paper_watchlist")
-            if starting_balance is not None:
-                conn.execute(
-                    "UPDATE paper_account SET cash = ?, starting_balance = ? WHERE id = 1",
-                    (starting_balance, starting_balance),
-                )
-            conn.commit()
-        finally:
-            conn.close()
-
-
-def get_paper_watchlist():
-    """Kullanicinin elle ekledigi, otomatik sistemden BAGIMSIZ manuel takip
-    listesini dondurur - bist_web.py: _scan_once() bu ticker'lari da
-    (acik pozisyonlar gibi) tarama havuzuna ekler, boylece fiyatsiz kalmaz."""
-    conn = scanner.get_db_connection()
-    try:
-        cur = conn.execute("SELECT ticker, added_at FROM paper_watchlist ORDER BY added_at DESC")
-        return [dict(r) for r in cur.fetchall()]
-    finally:
-        conn.close()
-
-
-def add_to_paper_watchlist(ticker: str) -> None:
-    with scanner._DB_LOCK:
-        conn = scanner.get_db_connection()
-        try:
+            if starting_balance is None:
+                # Tutar verilmediyse nakit (ve dolayisiyla Toplam Deger) VE
+                # baz 0'a cekilir - hesap tamamen bos baslar, kullanici nakti
+                # sonra "Nakti Guncelle" ile girer (2026-12-08, kullanici
+                # istegi: "toplam deger ve nakit alani da silinsin" ->
+                # "sifirlamada 0 olsun"). set_paper_cash() baz 0 iken girilen
+                # nakdi yeni baslangic bakiyesi de sayar.
+                starting_balance = 0.0
+            conn.execute("DELETE FROM paper_trades WHERE status = 'open' AND market = ?", (market,))
+            conn.execute("DELETE FROM paper_equity_history WHERE market = ?", (market,))
             conn.execute(
-                "INSERT OR IGNORE INTO paper_watchlist (ticker, added_at) VALUES (?, ?)",
-                (ticker, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+                f"UPDATE {table} SET cash = ?, starting_balance = ?, reset_at = ? WHERE id = 1",
+                (starting_balance, starting_balance, now_str),
             )
             conn.commit()
         finally:
             conn.close()
 
 
-def remove_from_paper_watchlist(ticker: str) -> None:
-    """Takip listesinden cikarma, o ticker'daki ACIK bir manuel pozisyona
-    DOKUNMAZ - sadece 'hizli alim listesi'nden kaldirir, elindeki pozisyon
-    Acik Pozisyonlar'da gorunmeye devam eder."""
-    with scanner._DB_LOCK:
-        conn = scanner.get_db_connection()
-        try:
-            conn.execute("DELETE FROM paper_watchlist WHERE ticker = ?", (ticker,))
-            conn.commit()
-        finally:
-            conn.close()
-
-
-def manual_buy(ticker: str, allocation: float, price: float, swing_stop=None, swing_target=None):
+def manual_buy(ticker: str, allocation: float, price: float, swing_stop=None, swing_target=None, market: str = "BIST"):
     """Kullanicinin elle, istedigi an, istedigi tutarla satin almasi.
     Basarisizsa (tutar<=0, fiyat gecersiz, nakit yetersiz, bu ticker'da
     ZATEN acik bir pozisyon varsa - kaynagi auto ya da manual farketmez,
@@ -553,12 +574,13 @@ def manual_buy(ticker: str, allocation: float, price: float, swing_stop=None, sw
     with scanner._DB_LOCK:
         conn = scanner.get_db_connection()
         try:
-            account_row = conn.execute("SELECT cash, max_positions FROM paper_account WHERE id = 1").fetchone()
+            account_table = _account_table(market)
+            account_row = conn.execute(f"SELECT cash, max_positions FROM {account_table} WHERE id = 1").fetchone()
             cash = account_row["cash"]
             if allocation > cash:
                 return None
             already_open = conn.execute(
-                "SELECT 1 FROM paper_trades WHERE ticker = ? AND status = 'open' LIMIT 1", (ticker,)
+                "SELECT 1 FROM paper_trades WHERE ticker = ? AND status = 'open' AND market = ? LIMIT 1", (ticker, market)
             ).fetchone()
             if already_open is not None:
                 return None
@@ -578,7 +600,7 @@ def manual_buy(ticker: str, allocation: float, price: float, swing_stop=None, sw
             # artik sabit 5 DEGIL, kullanici tarafindan degistirilebilen bir
             # DB degeri (bkz. set_paper_max_positions(), 2026-11-06).
             open_count = conn.execute(
-                "SELECT COUNT(*) AS n FROM paper_trades WHERE status = 'open'"
+                "SELECT COUNT(*) AS n FROM paper_trades WHERE status = 'open' AND market = ?", (market,)
             ).fetchone()["n"]
             if open_count >= account_row["max_positions"]:
                 return None
@@ -606,11 +628,11 @@ def manual_buy(ticker: str, allocation: float, price: float, swing_stop=None, sw
             cur = conn.execute(
                 """INSERT INTO paper_trades
                        (ticker, status, entry_time, entry_price, shares, allocation,
-                        stop_price, target_price, max_hold_until, source)
-                   VALUES (?, 'open', ?, ?, ?, ?, ?, ?, ?, 'manual')""",
-                (ticker, now_str, price, shares, allocation, stop_price, target_price, max_hold_until),
+                        stop_price, target_price, max_hold_until, source, market)
+                   VALUES (?, 'open', ?, ?, ?, ?, ?, ?, ?, 'manual', ?)""",
+                (ticker, now_str, price, shares, allocation, stop_price, target_price, max_hold_until, market),
             )
-            conn.execute("UPDATE paper_account SET cash = ? WHERE id = 1", (cash - allocation,))
+            conn.execute(f"UPDATE {account_table} SET cash = ? WHERE id = 1", (cash - allocation,))
             conn.commit()
             return {"id": cur.lastrowid, "ticker": ticker, "entry_price": price, "shares": shares}
         finally:
@@ -642,27 +664,30 @@ def manual_sell(trade_id: int, price: float):
                    WHERE id=?""",
                 (now_str, price, pnl, trade_id),
             )
-            cash = conn.execute("SELECT cash FROM paper_account WHERE id = 1").fetchone()["cash"]
-            conn.execute("UPDATE paper_account SET cash = ? WHERE id = 1", (cash + price * pos["shares"],))
+            table = _account_table(pos["market"])
+            cash = conn.execute(f"SELECT cash FROM {table} WHERE id = 1").fetchone()["cash"]
+            conn.execute(f"UPDATE {table} SET cash = ? WHERE id = 1", (cash + price * pos["shares"],))
             conn.commit()
             return {"id": trade_id, "pnl": pnl}
         finally:
             conn.close()
 
 
-def get_paper_positions():
+def get_paper_positions(market: str = "BIST"):
     """Su an acik olan sanal pozisyonlari dondurur (giris bilgileriyle -
     guncel fiyat/K-Z hesaplamasi bist_web.py'de canli rows ile
     birlestirilerek yapilir)."""
     conn = scanner.get_db_connection()
     try:
-        cur = conn.execute("SELECT * FROM paper_trades WHERE status = 'open' ORDER BY entry_time DESC")
+        cur = conn.execute(
+            "SELECT * FROM paper_trades WHERE status = 'open' AND market = ? ORDER BY entry_time DESC", (market,)
+        )
         return [dict(r) for r in cur.fetchall()]
     finally:
         conn.close()
 
 
-def get_paper_trades(limit: int = 2000):
+def get_paper_trades(limit: int = 2000, market: str = "BIST"):
     """Kapanmis sanal islemleri (en yeni once) dondurur. Varsayilan limit
     200'den 2000'e cikarildi (2026-11-05) - reset_paper_trading() artik
     kapanan islemleri SILMEDIGI icin (bkz. orada) bu liste zamanla
@@ -673,8 +698,8 @@ def get_paper_trades(limit: int = 2000):
     conn = scanner.get_db_connection()
     try:
         cur = conn.execute(
-            "SELECT * FROM paper_trades WHERE status = 'closed' ORDER BY exit_time DESC LIMIT ?",
-            (limit,),
+            "SELECT * FROM paper_trades WHERE status = 'closed' AND market = ? ORDER BY exit_time DESC LIMIT ?",
+            (market, limit),
         )
         return [dict(r) for r in cur.fetchall()]
     finally:
@@ -709,7 +734,7 @@ def set_paper_trade_note(trade_id: int, note: str) -> bool:
             conn.close()
 
 
-def get_paper_equity_history(since_timestamp: str):
+def get_paper_equity_history(since_timestamp: str, market: str = "BIST"):
     """since_timestamp'ten itibaren equity (nakit + acik pozisyon degeri)
     gecmisini dondurur - Skor Gecmisi'ndeki gunluk/saatlik/5dk sekmeleriyle
     ayni sekilde (ham veri, agregasyon okuma anında) grafik/tablo icin.
@@ -724,15 +749,15 @@ def get_paper_equity_history(since_timestamp: str):
     try:
         cur = conn.execute(
             "SELECT timestamp, cash, positions_value, equity FROM paper_equity_history "
-            "WHERE timestamp >= ? ORDER BY timestamp ASC",
-            (since_timestamp,),
+            "WHERE timestamp >= ? AND market = ? ORDER BY timestamp ASC",
+            (since_timestamp, market),
         )
         return [dict(r) for r in cur.fetchall()]
     finally:
         conn.close()
 
 
-def _compute_paper_performance_metrics(conn, closed_pnls):
+def _compute_paper_performance_metrics(conn, closed_pnls, market: str = "BIST"):
     """get_paper_summary()'nin ACIK connection'ini paylasir (ekstra baglanti
     acmaz). Sharpe orani/max drawdown TUM equity gecmisinden (reset'lerle
     equity_history silinse de - bkz. reset_paper_trading - bu fonksiyon o
@@ -741,7 +766,7 @@ def _compute_paper_performance_metrics(conn, closed_pnls):
     cevap veriyor). Kapanan islem sayisi azsa (ornegin yeni sifirlama sonrasi)
     None'lar donuyor - 0'a bolme/istatistiksel anlamsizlik riski olmadan."""
     equity_rows = conn.execute(
-        "SELECT timestamp, equity FROM paper_equity_history ORDER BY id ASC"
+        "SELECT timestamp, equity FROM paper_equity_history WHERE market = ? ORDER BY id ASC", (market,)
     ).fetchall()
 
     # Maksimum drawdown: simdiye kadarki en yuksek tepe noktasindan sonraki
@@ -844,7 +869,7 @@ def get_paper_benchmark_return(since_timestamp):
     return pct
 
 
-def get_paper_summary():
+def get_paper_summary(market: str = "BIST"):
     """Sanal hesabin o anki ozetini dondurur: nakit, acik pozisyon degeri,
     toplam equity, gerceklesmis/gerceklesmemis K-Z, kazanma orani. Acik
     pozisyonlarin guncel degeri icin en son equity satirini kullanir (
@@ -855,13 +880,21 @@ def get_paper_summary():
     conn = scanner.get_db_connection()
     try:
         account = conn.execute(
-            "SELECT cash, starting_balance, max_positions FROM paper_account WHERE id = 1"
+            f"SELECT cash, starting_balance, max_positions, reset_at FROM {_account_table(market)} WHERE id = 1"
         ).fetchone()
         last_equity = conn.execute(
-            "SELECT equity, positions_value FROM paper_equity_history ORDER BY id DESC LIMIT 1"
+            "SELECT equity, positions_value FROM paper_equity_history WHERE market = ? ORDER BY id DESC LIMIT 1",
+            (market,),
         ).fetchone()
-        closed = conn.execute("SELECT pnl FROM paper_trades WHERE status = 'closed'").fetchall()
-        open_count = conn.execute("SELECT COUNT(*) AS c FROM paper_trades WHERE status = 'open'").fetchone()["c"]
+        # Istatistikler SADECE son sifirlamadan sonra kapanan islemlerden -
+        # kapanan islem LISTESI (get_paper_trades) yine tum gecmisi gosterir.
+        closed = conn.execute(
+            "SELECT pnl FROM paper_trades WHERE status = 'closed' AND market = ? AND (? IS NULL OR exit_time > ?)",
+            (market, account["reset_at"], account["reset_at"]),
+        ).fetchall()
+        open_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM paper_trades WHERE status = 'open' AND market = ?", (market,)
+        ).fetchone()["c"]
 
         closed_pnls = [r["pnl"] for r in closed if r["pnl"] is not None]
         realized_pnl = sum(closed_pnls)
@@ -870,7 +903,8 @@ def get_paper_summary():
         wins = sum(1 for p in closed_pnls if p > 0)
 
         open_allocation = conn.execute(
-            "SELECT COALESCE(SUM(allocation), 0) AS total FROM paper_trades WHERE status = 'open'"
+            "SELECT COALESCE(SUM(allocation), 0) AS total FROM paper_trades WHERE status = 'open' AND market = ?",
+            (market,),
         ).fetchone()["total"]
         unrealized_pnl = positions_value - open_allocation
 
@@ -887,7 +921,8 @@ def get_paper_summary():
             "win_rate": (wins / len(closed_pnls) * 100.0) if closed_pnls else None,
             "max_positions": account["max_positions"],
         }
-        summary.update(_compute_paper_performance_metrics(conn, closed_pnls))
+        summary.update(_compute_paper_performance_metrics(conn, closed_pnls, market))
+        summary["market"] = market
 
         # BIST100 benchmark karsilastirmasi (2026-11-07'de eklendi) - hesabin
         # TAKIP EDILDIGI tum sure boyunca (equity_history'nin en eski satiri)
@@ -896,10 +931,14 @@ def get_paper_summary():
         # olamaz (_init_paper_trading() hep pozitif bir deger yazar, reset_paper_trading()
         # starting_balance=None iken DOKUNMAZ - yani hep ONCEKI pozitif deger kalir) ama
         # savunmacı kontrol yine de eklendi.
+        # Benchmark (XU100) SADECE BIST hesabi icin anlamli - USD'de None.
         first_equity = conn.execute(
-            "SELECT timestamp FROM paper_equity_history ORDER BY id ASC LIMIT 1"
+            "SELECT timestamp FROM paper_equity_history WHERE market = ? ORDER BY id ASC LIMIT 1", (market,)
         ).fetchone()
-        benchmark_return_pct = get_paper_benchmark_return(first_equity["timestamp"] if first_equity else None)
+        benchmark_return_pct = (
+            get_paper_benchmark_return(first_equity["timestamp"] if first_equity else None)
+            if market == "BIST" else None
+        )
         account_return_pct = (
             (equity - account["starting_balance"]) / account["starting_balance"] * 100.0
             if account["starting_balance"] else None
@@ -1048,10 +1087,13 @@ def _send_paper_trade_notification(event: dict) -> None:
     SAT-sinyali satislari da dahil edildi, bkz. CLAUDE.md "Bildirimler").
     SADECE kullanicinin manual_sell() ile DOGRUDAN elle sattigi islemler bu
     akisin DISINDA - cunku kullanici zaten ne yaptigini biliyor."""
+    usd = event.get("market") == "USD"
+    cur = "$" if usd else "TL"
+    tag = " [ABD]" if usd else ""
     if event["kind"] == "buy":
         text = (
-            f"🛒 SANAL ALIM: {event['ticker']}\n"
-            f"{event['price']:.2f} TL x {event['shares']:.2f} adet ({event['allocation']:.0f} TL)\n"
+            f"🛒 SANAL ALIM{tag}: {event['ticker']}\n"
+            f"{event['price']:.2f} {cur} x {event['shares']:.2f} adet ({event['allocation']:.0f} {cur})\n"
             f"{event['timestamp']}"
         )
     else:
@@ -1060,9 +1102,9 @@ def _send_paper_trade_notification(event: dict) -> None:
         sonuc = "KAR" if pnl >= 0 else "ZARAR"
         reason = notification._PAPER_EXIT_REASON_LABELS.get(event["exit_reason"], event["exit_reason"])
         text = (
-            f"{symbol} SANAL SATIŞ ({sonuc}): {event['ticker']}\n"
-            f"Giriş {event['entry_price']:.2f} -> Çıkış {event['exit_price']:.2f} TL\n"
-            f"K/Z: {pnl:+.0f} TL - Neden: {reason}\n"
+            f"{symbol} SANAL SATIŞ{tag} ({sonuc}): {event['ticker']}\n"
+            f"Giriş {event['entry_price']:.2f} -> Çıkış {event['exit_price']:.2f} {cur}\n"
+            f"K/Z: {pnl:+.0f} {cur} - Neden: {reason}\n"
             f"{event['timestamp']}"
         )
     notification.send_telegram_message(text)

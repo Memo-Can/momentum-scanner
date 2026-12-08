@@ -3,15 +3,22 @@
     <div id="paper-trading-header">
       <h2>Sanal Al-Sat</h2>
     </div>
+    <div class="tabs" id="paper-market-tabs">
+      <button class="tab-btn" data-market="BIST" type="button">BIST</button>
+      <button class="tab-btn" data-market="USD" type="button">USD</button>
+    </div>
     <div id="paper-body">
-      <div class="sub">GÜÇLÜ AL veya MUTLAK AL'a yeni geçen hisseler otomatik "satın alınır" - stop/hedef/süre aşımına ulaşırsa ya da SAT, GÜÇLÜ SAT ya da MUTLAK SAT sinyaline dönerse "satılır". Gerçek para değildir, sadece Skor'un performansını ölçmek içindir.</div>
+      <div class="sub paper-usd-only" hidden>USD sanal hesabı (dolar bazında, ABD sekmesindeki S&P 500 / Nasdaq-100 / Dow 30 hisseleri) - BIST hesabından tamamen ayrı nakit ve geçmiş. Otomatik alım varsayılan KAPALI (Ayarlar'dan açılabilir); manuel alım için ABD sekmesinde bir hisse seçip grafikteki "Açık Pozisyon Olarak Ekle" butonunu kullan. Stop/hedef/sinyal çıkışları her durumda çalışır.</div>
+      <div class="sub paper-bist-only">GÜÇLÜ AL veya MUTLAK AL'a yeni geçen hisseler otomatik "satın alınır" - stop/hedef/süre aşımına ulaşırsa ya da SAT, GÜÇLÜ SAT ya da MUTLAK SAT sinyaline dönerse "satılır". Gerçek para değildir, sadece Skor'un performansını ölçmek içindir.</div>
       <div id="paper-cash-edit">
         <input type="text" inputmode="decimal" id="paper-cash-input" placeholder="Yeni nakit (TL)">
         <button id="paper-cash-save" type="button">Nakti Güncelle</button>
         <span id="paper-cash-msg"></span>
-        <input type="number" min="1" max="50" step="1" class="paper-amount-input" id="paper-max-positions-input" placeholder="Maks. pozisyon">
-        <button class="paper-action-btn" id="paper-max-positions-save" type="button">Pozisyon Sayısını Güncelle</button>
-        <span id="paper-max-positions-msg"></span>
+        <span id="paper-max-positions-edit">
+          <input type="number" min="1" max="50" step="1" class="paper-amount-input" id="paper-max-positions-input" placeholder="Maks. pozisyon">
+          <button class="paper-action-btn" id="paper-max-positions-save" type="button">Pozisyon Sayısını Güncelle</button>
+          <span id="paper-max-positions-msg"></span>
+        </span>
         <button id="paper-reset" type="button" class="paper-action-btn-muted">Her Şeyi Sıfırla</button>
       </div>
       <div id="paper-summary"></div>
@@ -23,25 +30,6 @@
         <button class="tab-btn" data-range="1y">1Y</button>
       </div>
       <div id="paper-equity-chart"></div>
-     
-      <h3>Manuel Takip Listesi</h3>
-      <div class="sub">Yan panelden "Sanal Al-Sat Takibine Ekle" ile eklenen hisseler - istediğin an, istediğin tutarla elle al/sat. Toplam açık pozisyon (otomatik + manuel) sayısı maksimum pozisyon sınırına ulaşınca yeni alım (elle de) yapılamaz. Aldığın bir hisse SAT, GÜÇLÜ SAT ya da MUTLAK SAT sinyaline dönerse otomatik olarak satılır (ayrıca elinle de istediğin an satabilirsin).</div>
-      <div id="paper-watchlist-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th class="left">Hisse</th>
-              <th>Skor</th>
-              <th>Güncel Fiyat</th>
-              <th>Günlük %</th>
-              <th>Tutar (TL)</th>
-              <th class="left">İşlem</th>
-            </tr>
-          </thead>
-          <tbody id="paper-watchlist"></tbody>
-        </table>
-        <div id="paper-watchlist-empty" hidden>Takip listesi boş - bir hisseyi seçip yan panelden ekleyebilirsin.</div>
-      </div>
       <h3>Açık Pozisyonlar</h3>
       <div id="paper-positions-wrap">
         <table>
@@ -114,12 +102,61 @@ if (LOGGED_IN) document.getElementById('paper-view-toggle').addEventListener('cl
   showView(isPaper ? 'stocks' : 'paper');
 });
 
+// BIST/USD sekmesi (2026-12-08) - her piyasanin kendi sanal hesabi var
+// (ayri nakit/pozisyon/islem/equity), backend'e ?market= / body.market ile
+// gonderilir. Secim per-viewer bir tercih oldugu icin localStorage'da.
+const PAPER_MARKETS = ['BIST', 'USD'];
+let paperMarket = 'BIST';
+try {
+  const savedMarket = localStorage.getItem('paperMarket');
+  if (PAPER_MARKETS.includes(savedMarket)) paperMarket = savedMarket;
+} catch (e) {
+  // localStorage erisilemez - varsayilan BIST
+}
+// Her iki hesapta (BIST/USD) zaten acik pozisyonu olan hisseler - yan
+// paneldeki "Açık Pozisyon Olarak Ekle" butonu (_view_graphic.html) okur.
+// (paperOpenTickers index.html'in ortak script'inde tanimli.)
+
 function fmtPaperPrice(v) {
-  return (v === null || v === undefined) ? '-' : v.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (v === null || v === undefined) return '-';
+  const num = v.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return paperMarket === 'USD' ? '$' + num : num;
 }
 function fmtPaperMoney(v) {
-  return (v === null || v === undefined) ? '-' : v.toLocaleString('tr-TR', { maximumFractionDigits: 0 }) + ' TL';
+  if (v === null || v === undefined) return '-';
+  if (paperMarket === 'USD') {
+    return (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString('tr-TR', { maximumFractionDigits: 0 });
+  }
+  return v.toLocaleString('tr-TR', { maximumFractionDigits: 0 }) + ' TL';
 }
+function paperCurrencyLabel() { return paperMarket === 'USD' ? '$' : 'TL'; }
+
+function applyPaperMarketUI() {
+  document.querySelectorAll('#paper-market-tabs .tab-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.market === paperMarket);
+  });
+  document.querySelectorAll('#view-paper-trading .paper-bist-only').forEach(el => { el.hidden = paperMarket !== 'BIST'; });
+  document.querySelectorAll('#view-paper-trading .paper-usd-only').forEach(el => { el.hidden = paperMarket !== 'USD'; });
+  const cashInput = document.getElementById('paper-cash-input');
+  if (cashInput) cashInput.placeholder = `Yeni nakit (${paperCurrencyLabel()})`;
+  const cashMsg = document.getElementById('paper-cash-msg');
+  if (cashMsg) cashMsg.textContent = '';
+}
+
+function changePaperMarket(market) {
+  if (market === paperMarket || !PAPER_MARKETS.includes(market)) return;
+  paperMarket = market;
+  try { localStorage.setItem('paperMarket', market); } catch (e) {
+    // sadece bu oturum icin gecerli kalir
+  }
+  paperTradesCurrentPage = 1;
+  applyPaperMarketUI();
+  refreshPaperTrading();
+}
+
+document.querySelectorAll('#paper-market-tabs .tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => changePaperMarket(btn.dataset.market));
+});
 // TL tutar input'lari (nakit duzenleme, manuel alim) icin: TR para birimi
 // kurallarina gore CANLI bicimlendirme - binlik ayiraci NOKTA, ondalik
 // ayiraci VIRGUL (en fazla 2 hane). Orn. yazarken "1234567,5" -> "1.234.567,5".
@@ -179,7 +216,7 @@ function updatePaperEquityRangeButtons() {
 updatePaperEquityRangeButtons(); // sayfa yuklenirken localStorage'daki secimi HTML'e yansit
 
 async function fetchPaperEquityHistory() {
-  const res = await fetch(`/api/paper/equity?range=${paperEquityRange}`);
+  const res = await fetch(`/api/paper/equity?range=${paperEquityRange}&market=${paperMarket}`);
   return res.json();
 }
 
@@ -314,7 +351,7 @@ function renderPaperSummary(s) {
     <div class="stat">Açık Pozisyon Değeri<b>${fmtPaperMoney(s.positions_value)}</b></div>
     <div class="stat">Toplam Değer<b>${fmtPaperMoney(s.equity)}</b></div>
     <div class="stat">Toplam K/Z<b class="${pctClass(s.total_pnl)}">${fmtPaperMoney(s.total_pnl)} (${fmtPct(totalPct)})</b></div>
-    <div class="stat">Açık Pozisyon<b>${s.open_positions} / ${s.max_positions}</b></div>
+    <div class="stat">Açık Pozisyon<b>${s.open_positions}${s.max_positions ? ' / ' + s.max_positions : ''}</b></div>
     <div class="stat">Kapanan İşlem<b>${s.closed_trades}</b></div>
     <div class="stat">Kazanma Oranı<b>${s.win_rate === null || s.win_rate === undefined ? '-' : s.win_rate.toFixed(0) + '%'}</b></div>
     <div class="stat" title="Simdiye kadarki en yuksek tepeden sonraki en buyuk dusus."
@@ -325,27 +362,31 @@ function renderPaperSummary(s) {
       >Profit Factor<b>${fmtRatio(s.profit_factor)}</b></div>
     <div class="stat">Ort. Kazanç / Ort. Kayıp<b>${fmtPaperMoney(s.avg_win)} / ${fmtPaperMoney(s.avg_loss)}</b></div>
     <div class="stat">En İyi / En Kötü İşlem<b>${fmtPaperMoney(s.best_trade)} / ${fmtPaperMoney(s.worst_trade)}</b></div>
+    ${paperMarket === 'BIST' ? `
     <div class="stat" title="Hesabin takip edildigi sureden ayni gunden bugune, sadece BIST100'u al-ve-tut yapsaydik ne olurdu."
       >BIST100 (Aynı Dönem)<b class="${pctClass(s.benchmark_return_pct)}">${fmtPct(s.benchmark_return_pct)}</b></div>
     <div class="stat" title="Hesabin kendi getirisi EKSI BIST100'un ayni donemdeki getirisi - pozitifse Confluence Score BIST100'u yeniyor demektir."
-      >Alfa (BIST100'e Göre)<b class="${pctClass(s.alpha_pct)}">${fmtPct(s.alpha_pct)}</b></div>
+      >Alfa (BIST100'e Göre)<b class="${pctClass(s.alpha_pct)}">${fmtPct(s.alpha_pct)}</b></div>` : ''}
   `;
   // Kullanici o anki degeri bilsin diye input'un placeholder'ina yaziliyor -
   // input'un value'su DOKUNULMAZ ki kullanici yazarken her refreshPaperTrading()
   // dongusunde (BIST_REFRESH_SECONDS'ta bir) imleci/yazdigi deger silinmesin.
   const maxPosInput = document.getElementById('paper-max-positions-input');
-  if (maxPosInput && document.activeElement !== maxPosInput) {
+  if (maxPosInput && s.max_positions && document.activeElement !== maxPosInput) {
     maxPosInput.placeholder = `Maks. pozisyon (şu an: ${s.max_positions})`;
   }
 }
 
-// Pozisyon/islem/takip listesi satirlarina tiklamak Sanal Al-Sat ekranindan
+// Pozisyon/islem satirlarina tiklamak Sanal Al-Sat ekranindan
 // CIKMADAN o hissenin grafigini yan panelde (#side, zaten sabit) acar -
 // ayri sayfa doneminde (window.open ile yeni sekme) oldugundan farkli,
 // artik AYNI sayfada oldugumuz icin dogrudan secim yapiliyor.
 function openTickerFromPaper(ticker) {
   // Sanal Al-Sat ekranindan cikilmaz - sadece yan paneldeki (#side, zaten
   // sabit/her zaman gorunur) grafik/skor gecmisi o hisseye gunceller.
+  // USD pozisyonu ABD verisiyle acilmali - tablo piyasasi hesaba esitlenir.
+  const wanted = paperMarket === 'USD' ? 'US' : 'BIST';
+  if (wanted !== scanMarket) setScanMarket(wanted, true);
   selectTicker(ticker);
 }
 
@@ -503,78 +544,6 @@ document.getElementById('paper-trades-pager-next').addEventListener('click', () 
   renderPaperTrades(lastPaperTrades);
 });
 
-function renderPaperWatchlist(items) {
-  const tbody = document.getElementById('paper-watchlist');
-  const empty = document.getElementById('paper-watchlist-empty');
-  tbody.innerHTML = '';
-  empty.hidden = items.length > 0;
-  items.forEach(w => {
-    const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td class="left" style="cursor:pointer">${escapeHtml(w.ticker)}</td>
-      <td class="sym-${w.score}" title="${escapeHtml(fmtScoreSince(w.score_since))}">${SCORE_SYMBOLS[w.score] || w.score || '-'}</td>
-      <td>${fmtPaperPrice(w.current_price)}</td>
-      <td class="${pctClass(w.daily_pct)}">${fmtPct(w.daily_pct)}</td>
-      <td></td>
-      <td class="left"></td>
-    `;
-    tr.children[0].onclick = () => openTickerFromPaper(w.ticker);
-    const amountTd = tr.children[4];
-    const actionTd = tr.children[5];
-
-    if (w.has_open_position) {
-      amountTd.textContent = '-';
-      const info = document.createElement('span');
-      info.textContent = "Pozisyon açık (Açık Pozisyonlar'dan satabilirsin)";
-      actionTd.appendChild(info);
-    } else {
-      const amountInput = document.createElement('input');
-      amountInput.type = 'text';
-      amountInput.inputMode = 'decimal';
-      amountInput.placeholder = 'Tutar (TL)';
-      amountInput.className = 'paper-amount-input';
-      attachTLInputMask(amountInput);
-      amountTd.appendChild(amountInput);
-
-      const buyBtn = document.createElement('button');
-      buyBtn.type = 'button';
-      buyBtn.className = 'paper-action-btn';
-      buyBtn.textContent = 'Al';
-      buyBtn.onclick = () => manualBuyFromWatchlist(w.ticker, amountInput.value);
-      actionTd.appendChild(buyBtn);
-    }
-
-    const removeBtn = document.createElement('button');
-    removeBtn.type = 'button';
-    removeBtn.className = 'paper-action-btn paper-action-btn-muted';
-    removeBtn.textContent = 'Çıkar';
-    removeBtn.onclick = () => removeFromWatchlist(w.ticker);
-    actionTd.appendChild(removeBtn);
-
-    tbody.appendChild(tr);
-  });
-}
-
-async function manualBuyFromWatchlist(ticker, amountStr) {
-  const allocation = parseTLAmount(amountStr);
-  if (!allocation || allocation <= 0) {
-    alert('Geçerli bir tutar gir.');
-    return;
-  }
-  try {
-    const res = await fetch('/api/paper/manual-buy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ticker, allocation }),
-    });
-    const data = await res.json();
-    if (!res.ok) { alert(data.error || 'Alım başarısız.'); return; }
-    refreshPaperTrading();
-  } catch (e) {
-    alert('Alım başarısız.');
-  }
-}
-
 async function manualSellTrade(tradeId, ticker) {
   // Hem otomatik hem manuel pozisyonlar artik buradan kapatilabildigi icin
   // (2026-11-02'de eklendi) yanlislikla tiklamaya karsi bir onay sorulur -
@@ -596,24 +565,34 @@ async function manualSellTrade(tradeId, ticker) {
 }
 
 async function refreshPaperTrading() {
+  // Istek surerken sekme degisirse (BIST<->USD) gec gelen eski yanit yeni
+  // sekmenin ustune YAZILMASIN diye market basta sabitlenir.
+  const market = paperMarket;
   try {
-    const [summaryRes, positionsRes, tradesRes, watchlistRes, equityRes] = await Promise.all([
-      fetch('/api/paper/summary'),
-      fetch('/api/paper/positions'),
-      fetch('/api/paper/trades'),
-      fetch('/api/paper/watchlist'),
-      fetch(`/api/paper/equity?range=${paperEquityRange}`),
+    const q = `market=${market}`;
+    const otherMarket = market === 'BIST' ? 'USD' : 'BIST';
+    const [summaryRes, positionsRes, tradesRes, equityRes, otherPositionsRes] = await Promise.all([
+      fetch(`/api/paper/summary?${q}`),
+      fetch(`/api/paper/positions?${q}`),
+      fetch(`/api/paper/trades?${q}`),
+      fetch(`/api/paper/equity?range=${paperEquityRange}&${q}`),
+      // Yan paneldeki "Açık Pozisyon Olarak Ekle" butonu iki hesabin da acik
+      // pozisyonlarina bakar - diger hesabinkiler de ayrica cekilir.
+      fetch(`/api/paper/positions?market=${otherMarket}`),
     ]);
     const positions = await positionsRes.json();
-    const watchlist = await watchlistRes.json();
-    renderPaperSummary(await summaryRes.json());
+    const otherPositions = await otherPositionsRes.json();
+    const summary = await summaryRes.json();
+    const trades = await tradesRes.json();
+    const equity = await equityRes.json();
+    if (Array.isArray(positions)) paperOpenTickers[market] = new Set(positions.map(p => p.ticker));
+    if (Array.isArray(otherPositions)) paperOpenTickers[otherMarket] = new Set(otherPositions.map(p => p.ticker));
+    updatePaperPositionButton();
+    if (market !== paperMarket) return;
+    renderPaperSummary(summary);
     renderPaperPositions(positions);
-    renderPaperTrades(await tradesRes.json());
-    renderPaperWatchlist(watchlist);
-    renderPaperEquityChart(await equityRes.json());
-
-    watchlistTickers = new Set(watchlist.map(w => w.ticker));
-    updateWatchlistToggleButton();
+    renderPaperTrades(trades);
+    renderPaperEquityChart(equity);
   } catch (e) {
     // sessizce basarisiz ol - ana tablo deneyimini bozmasin
   }
@@ -634,7 +613,7 @@ if (LOGGED_IN) {
       const res = await fetch('/api/paper/cash', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amount }),
+        body: JSON.stringify({ amount, market: paperMarket }),
       });
       if (!res.ok) { msg.textContent = 'Güncellenemedi.'; return; }
       input.value = '';
@@ -657,7 +636,7 @@ if (LOGGED_IN) {
       const res = await fetch('/api/paper/max-positions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ max_positions: maxPositions }),
+        body: JSON.stringify({ max_positions: maxPositions, market: paperMarket }),
       });
       if (!res.ok) { msg.textContent = 'Güncellenemedi.'; return; }
       input.value = '';
@@ -686,13 +665,15 @@ if (LOGGED_IN) {
         return;
       }
     }
+    const market = paperMarket;
     const cashLine = amount
-      ? `nakit ${amount.toLocaleString('tr-TR')} TL'ye ayarlanır`
-      : `nakit/başlangıç bakiyesi DEĞİŞMEZ (mevcut tutar korunur)`;
+      ? `nakit ${fmtPaperMoney(amount)} olarak ayarlanır`
+      : `nakit ve toplam değer 0 olur (sonra "Nakti Güncelle" ile yeni nakit girebilirsin)`;
     const ok = confirm(
-      `Sıfırlama yapmak istediğinize emin misiniz? Bu işlem Sanal Al-Sat'ı sıfırlar: ` +
-      `açık pozisyonlar, equity geçmişi ve manuel takip listesi SİLİNİR, ${cashLine}. ` +
-      `Kapanan işlemler geçmişi (ve açıklamaları) KORUNUR, silinmez. ` +
+      `Sıfırlama yapmak istediğinize emin misiniz? Bu işlem Sanal Al-Sat'ın ${market} hesabını sıfırlar ` +
+      `(diğer hesap etkilenmez): açık pozisyonlar ve equity grafiği SİLİNİR, ${cashLine}. ` +
+      `Toplam K/Z, kazanma oranı, ortalama kazanç/kayıp, en iyi/en kötü işlem gibi istatistikler sıfırdan başlar. ` +
+      `Kapanan işlemler listesi (ve açıklamaları) kayıt olarak KORUNUR. ` +
       `Bu işlem GERİ ALINAMAZ.`
     );
     if (!ok) return;
@@ -713,7 +694,7 @@ if (LOGGED_IN) {
       const res = await fetch('/api/paper/reset', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amount }),
+        body: JSON.stringify({ amount, market }),
       });
       if (!res.ok) { alert('Sıfırlama başarısız.'); return; }
       cashInput.value = '';
@@ -723,9 +704,11 @@ if (LOGGED_IN) {
     }
   });
 
+  applyPaperMarketUI();
+
   // core.js (index.html'in en altinda) HENUZ calismamis olabilir (bu script
   // fiziksel olarak ONDAN once parse ediliyor, table-wrap icinde) - bu yuzden
-  // core'un fonksiyonlarini (updateWatchlistToggleButton) cagiran TEK satir
+  // core'un state'ine (paperOpenTickers) dokunan bootstrap
   // DOMContentLoaded'a kadar beklenir, boylece script tag sirasindan BAGIMSIZ
   // calisir (core'un tanimlari o ana kadar kesin tamamlanmis olur).
   document.addEventListener('DOMContentLoaded', () => {

@@ -9,7 +9,7 @@ icinde barindiriyordu, artik SADECE asagidakileri icerir:
   1) **DB SEMASI/baglantisi** (`get_db_connection()`/`_DB_LOCK`/`_init_db()`/
      `_init_paper_trading()`) - TUM tablolari (score_history/signal_log/
      last_known_score/score_since/paper_account/paper_trades/
-     paper_equity_history/paper_watchlist/ticker_flags) burada olusturur,
+     paper_equity_history/paper_account_usd/ticker_flags) burada olusturur,
      SADECE paper-trading'e ozel bir sema parcasi degil. `settings.py`/
      `admin.py`/`bist_market_data.py`/`bist_paper_trading.py` bu dosyayi get_db_
      connection()/_DB_LOCK VE (settings.py/bist_paper_trading.py icin) birkac
@@ -114,6 +114,8 @@ DB_PATH = os.path.join(DATA_DIR, "momentum_scanner.db")
 # ampirik olcmek. _init_paper_trading() bu sabitlere ihtiyac duydugu icin
 # (asagida cagriliyor) burada, DB kurulumundan ONCE tanimlanmalari gerekiyor.
 PAPER_STARTING_BALANCE = 1_000_000.0
+# USD sanal hesabinin ilk bakiyesi (2026-12-08, BIST/USD sekmeleri).
+PAPER_STARTING_BALANCE_USD = 100_000.0
 # Artik SADECE paper_account.max_positions sutununun varsayilan/ilk degeri -
 # gercek calisma zamani degeri icin get_paper_max_positions()/DB'ye bak.
 # Kullanici Sanal Al-Sat panelinden bunu degistirebiliyor (2026-11-06'da
@@ -249,9 +251,16 @@ def _init_db() -> None:
                 CREATE INDEX IF NOT EXISTS idx_paper_equity_ts
                     ON paper_equity_history(timestamp);
 
-                CREATE TABLE IF NOT EXISTS paper_watchlist (
-                    ticker TEXT PRIMARY KEY,
-                    added_at TEXT NOT NULL
+                -- USD sanal hesabi (2026-12-08): BIST hesabindan TAMAMEN ayri
+                -- nakit/baslangic bakiyesi. Simdilik iskelet - otomatik alim
+                -- yok (ABD tarayicisi henuz yok), bu yuzden kriter/slot
+                -- sutunlari da yok. Islemler/equity ayni paper_trades/
+                -- paper_equity_history tablolarinda, market='USD' ile ayrisir.
+                CREATE TABLE IF NOT EXISTS paper_account_usd (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    cash REAL NOT NULL,
+                    starting_balance REAL NOT NULL,
+                    reset_at TEXT
                 );
 
                 CREATE TABLE IF NOT EXISTS ticker_flags (
@@ -328,6 +337,41 @@ def _init_db() -> None:
                     f"ALTER TABLE paper_account ADD COLUMN index_scope TEXT NOT NULL DEFAULT '{_DEFAULT_INDEX_SCOPE}'"
                 )
                 conn.commit()
+            # 'reset_at' - son "Her Seyi Sifirla" ani (2026-12-08). Kapanan
+            # islemler sifirlamada SILINMIYOR (gecmis kaydi), ama ozet
+            # istatistikleri (kazanma orani/ort. kazanc/en iyi-en kotu islem
+            # vb.) SADECE bu andan SONRA kapananlari sayar. NULL = hic
+            # sifirlanmadi, tum gecmis sayilir.
+            if "reset_at" not in account_cols:
+                conn.execute("ALTER TABLE paper_account ADD COLUMN reset_at TEXT")
+                conn.commit()
+            # 'hourly_report_enabled' - saatlik Telegram K/Z raporu acik/kapali
+            # (2026-12-08, Ayarlar ekranindan). Varsayilan 1 = eski davranis
+            # (rapor gonderilir).
+            if "hourly_report_enabled" not in account_cols:
+                conn.execute("ALTER TABLE paper_account ADD COLUMN hourly_report_enabled INTEGER NOT NULL DEFAULT 1")
+                conn.commit()
+            # 'market' - BIST/USD sanal hesap ayrimi (2026-12-08). Mevcut
+            # satirlarin hepsi BIST hesabina ait, varsayilan 'BIST'.
+            if "market" not in cols:
+                conn.execute("ALTER TABLE paper_trades ADD COLUMN market TEXT NOT NULL DEFAULT 'BIST'")
+                conn.commit()
+            # USD hesabi ABD tarayicisiyla birlikte (2026-12-08) kendi slot
+            # sayisi, ABD endeks kapsami (DOW30/NDX100/SP500/ALL) ve otomatik
+            # alim anahtari (varsayilan KAPALI - ABD backtest'i sonrasi
+            # kullanici Ayarlar'dan acar) aldi.
+            usd_cols = [r["name"] for r in conn.execute("PRAGMA table_info(paper_account_usd)").fetchall()]
+            if "max_positions" not in usd_cols:
+                conn.execute(f"ALTER TABLE paper_account_usd ADD COLUMN max_positions INTEGER NOT NULL DEFAULT {PAPER_MAX_POSITIONS}")
+            if "index_scope" not in usd_cols:
+                conn.execute("ALTER TABLE paper_account_usd ADD COLUMN index_scope TEXT NOT NULL DEFAULT 'ALL'")
+            if "auto_enabled" not in usd_cols:
+                conn.execute("ALTER TABLE paper_account_usd ADD COLUMN auto_enabled INTEGER NOT NULL DEFAULT 0")
+            conn.commit()
+            equity_cols = [r["name"] for r in conn.execute("PRAGMA table_info(paper_equity_history)").fetchall()]
+            if "market" not in equity_cols:
+                conn.execute("ALTER TABLE paper_equity_history ADD COLUMN market TEXT NOT NULL DEFAULT 'BIST'")
+                conn.commit()
         finally:
             conn.close()
 
@@ -342,6 +386,10 @@ def _init_paper_trading() -> None:
             conn.execute(
                 "INSERT OR IGNORE INTO paper_account (id, cash, starting_balance) VALUES (1, ?, ?)",
                 (PAPER_STARTING_BALANCE, PAPER_STARTING_BALANCE),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO paper_account_usd (id, cash, starting_balance) VALUES (1, ?, ?)",
+                (PAPER_STARTING_BALANCE_USD, PAPER_STARTING_BALANCE_USD),
             )
             conn.commit()
         finally:
@@ -584,7 +632,7 @@ def _send_push_notifications(entries) -> None:
     conn = get_db_connection()
     try:
         held_tickers = {
-            r["ticker"] for r in conn.execute("SELECT DISTINCT ticker FROM paper_trades WHERE status = 'open'")
+            r["ticker"] for r in conn.execute("SELECT DISTINCT ticker FROM paper_trades WHERE status = 'open' AND market = 'BIST'")
         }
         row = conn.execute("SELECT notify_criteria, index_scope FROM paper_account WHERE id = 1").fetchone()
         notify_zone = set(row["notify_criteria"].split(",")) if row and row["notify_criteria"] else set()
@@ -621,17 +669,23 @@ def _send_push_notifications(entries) -> None:
 _STRONG_SIGNAL_LABELS = ("GUCLU_AL", "MUTLAK_AL", "GUCLU_SAT", "MUTLAK_SAT")
 
 
-def log_signal_changes(rows):
+def log_signal_changes(rows, key_prefix: str = "", notify: bool = True):
     """Skoru MUTLAK_AL/GUCLU_AL/GUCLU_SAT/MUTLAK_SAT'a DONEN (onceki dongude
     farkli olan) hisseleri signal_log tablosuna ekler - GUCLU_AL<->MUTLAK_AL
     (ya da GUCLU_SAT<->MUTLAK_SAT) arasindaki ESKALASYON/DUSUS de "degisim"
     sayilir, zira skor degismis olur. Her dongude ayni sinyali tekrar tekrar
     yazmaz - sadece durum degistiginde kaydeder, boylece log tablosu anlamli
-    kalir ve her satir gercekten "yeni bir sinyal aninı" temsil eder."""
+    kalir ve her satir gercekten "yeni bir sinyal aninı" temsil eder.
+
+    key_prefix/notify (2026-12-08, ABD sekmesi): ABD satirlari DB'de/bellek
+    cache'lerinde "US:AAPL" gibi onekli anahtarla tutulur (BIST kodlariyla
+    cakismasin diye); ABD icin Telegram SKOR sinyali bildirimi GONDERILMEZ
+    (notify=False - BIST'e ozel notify/endeks kapsami ayarlari ABD'ye uymaz,
+    sadece signal_log'a yazilir)."""
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     new_entries = []
     for row in rows:
-        ticker = row["ticker"]
+        ticker = key_prefix + row["ticker"]
         score = row["score"]
         prev = _last_logged_score.get(ticker)
         if score != prev and score in _STRONG_SIGNAL_LABELS:
@@ -671,10 +725,11 @@ def log_signal_changes(rows):
 
     # DB yazimindan SONRA cagirilir - push gonderimi basarisiz olsa bile
     # tarihsel kayit her zaman yazilmis olur.
-    _send_push_notifications(new_entries)
+    if notify:
+        _send_push_notifications(new_entries)
 
 
-def log_score_history(rows):
+def log_score_history(rows, key_prefix: str = ""):
     """log_signal_changes'in aksine SADECE GUCLU_AL/SAT'a donuste degil, HER
     dongude TUM hisseler icin bir satir yazar. Web arayuzundeki Skor Gecmisi
     panelinin 3 sekmesinin (gunluk ortalama / saatlik ortalama / 5 dakikalik
@@ -690,12 +745,15 @@ def log_score_history(rows):
     DEGISMEDIYSE onceki "since" korunur, DEGISTIYSE bu dongunun zamanina
     sifirlanir VE SADECE degisen ticker'lar icin score_since tablosuna
     yazilir (degismeyenler icin gereksiz yazim yapilmaz, last_known_score'un
-    aksine)."""
+    aksine).
+
+    key_prefix (2026-12-08): ABD satirlari "US:" onekiyle yazilir - bkz.
+    log_signal_changes()."""
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     entries = []
     since_changes = []
     for row in rows:
-        ticker = row["ticker"]
+        ticker = key_prefix + row["ticker"]
         score = row["score"]
         cached = _score_since_cache.get(ticker)
         if cached is None or cached[0] != score:
@@ -764,8 +822,7 @@ def get_score_history(ticker: str, since_timestamp: str):
 
 
 # run_paper_trading_cycle/get_paper_max_positions/set_paper_max_positions/
-# set_paper_cash/reset_paper_trading/get_paper_watchlist/add_to_paper_watchlist/
-# remove_from_paper_watchlist/manual_buy/manual_sell/get_paper_positions/
+# set_paper_cash/reset_paper_trading/manual_buy/manual_sell/get_paper_positions/
 # get_paper_trades/set_paper_trade_note/get_paper_equity_history/
 # _compute_paper_performance_metrics/get_paper_benchmark_return/
 # get_paper_summary ve PAPER_MAX_POSITIONS_MIN/MAX/PAPER_TRADE_NOTE_MAX_LEN

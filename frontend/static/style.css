@@ -259,13 +259,13 @@
   /* Panel darlastiginda (yukaridaki margin-right yuzunden) sutunlar
      sikismasin - tablo kendi min genisligini korur, tasarsa wrap yatay
      kaydirma sunar (ana tablonun #table-wrap'iyla AYNI desen). */
-  #paper-positions-wrap, #paper-trades-wrap, #paper-watchlist-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  #paper-positions-wrap, #paper-trades-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   #paper-trading table { border-collapse: collapse; width: 100%; min-width: 560px; }
   #paper-trading th { text-align: right; padding: 6px 10px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); white-space: nowrap; }
   #paper-trading th.left { text-align: left; }
   #paper-trading td { padding: 6px 10px; text-align: right; border-bottom: 1px solid #1d2029; font-size: 13px; white-space: nowrap; }
   #paper-trading td.left { text-align: left; }
-  #paper-empty, #paper-trades-empty, #paper-watchlist-empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
+  #paper-empty, #paper-trades-empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
 
   /* --- Nakit duzenleme + manuel al-sat butonlari/input'lari --- */
   #paper-cash-edit { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
@@ -299,14 +299,21 @@
   .criteria-group input[type="checkbox"] { cursor: pointer; accent-color: var(--yellow); }
   #criteria-msg { font-size: 12px; color: var(--muted); }
 
-  #watchlist-toggle {
+  #paper-add-position {
     background: var(--yellow); border: none; color: #1a1a1a;
     border-radius: 6px; padding: 8px 14px; font-size: 13px; font-weight: 700;
     cursor: pointer; margin: 4px 0 10px;
   }
-  #watchlist-toggle:hover { opacity: 0.85; }
-  #watchlist-toggle.in-watchlist { background: none; border: 1px solid var(--red); color: var(--red); }
-  #watchlist-toggle.in-watchlist:hover { background: rgba(255, 92, 92, 0.12); }
+  #paper-add-position:hover { opacity: 0.85; }
+  #paper-add-position:disabled { background: none; border: 1px solid var(--border); color: var(--muted); cursor: default; opacity: 1; }
+
+  /* Sanal Al-Sat BIST/USD sekmesi (2026-12-08) - .tabs/.tab-btn deseni.
+     Piyasaya ozel elemanlar hidden ile gizlenir; [hidden] kurali author
+     display kurallarinin ezmemesi icin acikca eklendi (bkz. CLAUDE.md
+     "Bilinen tuzaklar"). */
+  #paper-market-tabs { margin: 0 0 10px; }
+  #view-paper-trading .paper-bist-only[hidden], #view-paper-trading .paper-usd-only[hidden] { display: none; }
+  #paper-max-positions-edit { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
   #side {
     width: 420px;

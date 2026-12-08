@@ -3,7 +3,7 @@
   <div id="side-content" style="display:none">
     <h2 id="side-ticker">-</h2>
     {% if logged_in %}
-    <button id="watchlist-toggle" type="button">Sanal Al-Sat Takibine Ekle</button>
+    <button id="paper-add-position" type="button">Açık Pozisyon Olarak Ekle</button>
     {% endif %}
     <div class="sub" id="side-sub" title="Büyütmek için tıklayın">3 aylık günlük mum</div>
     <div id="chart-group">
@@ -72,7 +72,7 @@
 // crosshair/legend, Skor Gecmisi, grafik isaretleri, modal (buyutme) ve
 // selectTicker() (hisse tablosu VE Sanal Al-Sat satirlarinin tiklamalari
 // buraya yonlenir) burada. index.html'deki ortak script'ten (fmtPct/
-// escapeHtml/SCORE_SYMBOLS/watchlistTickers/showView vb.)
+// escapeHtml/SCORE_SYMBOLS/paperOpenTickers/showView vb.)
 // SONRA calisir - bu dosya table-wrap'teki iki include'dan SONRA, index.html'in
 // EN ALTINDAKI ortak script'ten ONCE basilir. #modal-overlay/#modal-close
 // index.html'de (bu dosyanin DISINDA, .layout'tan SONRA) durduklari icin o
@@ -138,35 +138,50 @@ try {
   // localStorage erisilemez (gizli pencere vb.) - varsayilan 3A ile devam
 }
 
-async function removeFromWatchlist(ticker) {
-  try {
-    await fetch(`/api/paper/watchlist/${ticker}`, { method: 'DELETE' });
-    if (typeof refreshPaperTrading === 'function') refreshPaperTrading();
-  } catch (e) {
-    // sessizce gec
+// "Açık Pozisyon Olarak Ekle" (2026-12-08, Manuel Takip Listesi'nin yerine) -
+// secili hisseyi BIST sanal hesabina tutar sorup ONAY aldiktan sonra
+// dogrudan manuel pozisyon olarak alir (/api/paper/manual-buy - stop/hedef
+// ATR'den otomatik, slot/nakit/tekrar-alim kurallari backend'de).
+async function addPaperPositionFromChart(ticker) {
+  // Hesap, tablonun piyasasina gore (2026-12-08): BIST -> TL hesabi, ABD -> USD hesabi.
+  const market = paperMarketFor(scanMarket);
+  const cur = market === 'USD' ? '$' : 'TL';
+  const amountStr = prompt(`${ticker} için sanal alım tutarı (${cur}, örn. 10.000):`);
+  if (amountStr === null) return;
+  const allocation = parseFloat(amountStr.trim().replace(/\./g, '').replace(',', '.'));
+  if (!(allocation > 0)) {
+    alert('Geçerli bir tutar gir.');
+    return;
   }
-}
-
-async function addToWatchlist(ticker) {
+  const ok = confirm(
+    `${ticker} hissesi ${allocation.toLocaleString('tr-TR')} ${cur} tutarla Sanal Al-Sat (${market}) hesabına ` +
+    `AÇIK POZİSYON olarak eklenecek (güncel fiyattan alım). Emin misiniz?`
+  );
+  if (!ok) return;
   try {
-    await fetch('/api/paper/watchlist', {
+    const res = await fetch('/api/paper/manual-buy', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ticker }),
+      body: JSON.stringify({ ticker, allocation, market }),
     });
+    const data = await res.json();
+    if (!res.ok) { alert(data.error || 'Alım başarısız.'); return; }
+    paperOpenTickers[market].add(ticker);
+    updatePaperPositionButton();
     if (typeof refreshPaperTrading === 'function') refreshPaperTrading();
   } catch (e) {
-    // sessizce gec
+    alert('Alım başarısız.');
   }
 }
 
-function updateWatchlistToggleButton() {
-  const btn = document.getElementById('watchlist-toggle');
+function updatePaperPositionButton() {
+  const btn = document.getElementById('paper-add-position');
   if (!btn || !selectedTicker) return;
-  const inWatchlist = watchlistTickers.has(selectedTicker);
-  btn.textContent = inWatchlist ? 'Sanal Al-Sat Takibinden Çıkar' : 'Sanal Al-Sat Takibine Ekle';
-  btn.classList.toggle('in-watchlist', inWatchlist);
-  btn.onclick = () => (inWatchlist ? removeFromWatchlist(selectedTicker) : addToWatchlist(selectedTicker));
+  const isOpen = paperOpenTickers[paperMarketFor(scanMarket)].has(selectedTicker);
+  btn.textContent = isOpen ? 'Pozisyon Açık' : 'Açık Pozisyon Olarak Ekle';
+  btn.disabled = isOpen;
+  const ticker = selectedTicker;
+  btn.onclick = isOpen ? null : () => addPaperPositionFromChart(ticker);
 }
 
 function ensureChart() {
@@ -437,7 +452,7 @@ if (LOGGED_IN) {
     const flag = checked ? (checked.value || null) : null;
     const note = document.getElementById('ticker-flag-note').value.trim();
     try {
-      const res = await fetch(`/api/ticker-flag/${encodeURIComponent(tickerFlagTarget)}`, {
+      const res = await fetch(`/api/ticker-flag/${encodeURIComponent(tickerFlagTarget)}?market=${scanMarket}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ flag, note }),
@@ -716,8 +731,8 @@ updateChartRangeButtons(); // sayfa yuklenirken localStorage'daki secimi HTML'e 
 // (ayni hisse, yeni aralik) tarafindan paylasilan tek fetch noktasi.
 async function fetchChartSeries(ticker, range) {
   const [histRes, indRes] = await Promise.all([
-    fetchWithTimeout(`/api/history/${ticker}?range=${range}`),
-    fetchWithTimeout(`/api/indicators/${ticker}?range=${range}`),
+    fetchWithTimeout(`/api/history/${ticker}?range=${range}&market=${scanMarket}`),
+    fetchWithTimeout(`/api/indicators/${ticker}?range=${range}&market=${scanMarket}`),
   ]);
   return { candles: await histRes.json(), indData: await indRes.json() };
 }
@@ -757,17 +772,28 @@ function clearChartSeries() {
   setChartStatus('hidden');
 }
 
+// Piyasa (BIST/ABD) degisince secili hisseyi ve yan paneli sifirlar
+// (_view_stocks.html: setScanMarket() cagirir) - devam eden grafik istegi
+// chartRequestId arttirilarak gecersiz kilinir.
+function clearSelectedTicker() {
+  selectedTicker = null;
+  chartRequestId++;
+  document.getElementById('side-empty').style.display = '';
+  document.getElementById('side-content').style.display = 'none';
+  history.replaceState(null, '', location.pathname + location.search);
+}
+
 async function selectTicker(ticker) {
   selectedTicker = ticker;
   document.getElementById('side-empty').style.display = 'none';
   document.getElementById('side-content').style.display = 'block';
   document.getElementById('side-ticker').textContent = ticker;
-  updateWatchlistToggleButton();
+  updatePaperPositionButton();
   // URL'nin sonuna secili hisseyi kucuk harfle ekler (orn. #thyao) - sayfa
   // yeniden yuklendiginde ayni hisseyi otomatik acabilmek icin (asagida) ve
   // linki paylasilabilir/yer imine eklenebilir yapmak icin. replaceState
   // kullanilir, her tiklamada tarayici gecmisine yeni bir kayit eklenmez.
-  history.replaceState(null, '', '#' + ticker.toLowerCase());
+  history.replaceState(null, '', '#' + (scanMarket === 'US' ? 'us-' : '') + ticker.toLowerCase());
   // Secili satirin vurgusu bir sonraki 5 dakikalik yenilemeyi beklemeden
   // aninda gorunsun diye tabloyu hemen yeniden ciziyoruz.
   if (typeof renderTable === 'function') renderTable();
@@ -789,7 +815,7 @@ async function selectTicker(ticker) {
   try {
     const [series, scoreHistRes] = await Promise.all([
       fetchChartSeries(ticker, chartRange),
-      fetchWithTimeout(`/api/score-history/${ticker}`),
+      fetchWithTimeout(`/api/score-history/${ticker}?market=${scanMarket}`),
     ]);
     const scoreHist = await scoreHistRes.json();
 

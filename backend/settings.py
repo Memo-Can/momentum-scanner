@@ -61,6 +61,10 @@ PAPER_NOTIFY_CRITERIA_OPTIONS = ("GUCLU_AL", "MUTLAK_AL", "GUCLU_SAT", "MUTLAK_S
 # mantiksiz olurdu - "Sorunlu" isaretinin SADECE alimi durdurup satisi
 # etkilememesiyle AYNI ilke).
 PAPER_INDEX_SCOPE_OPTIONS = ("BIST30", "BIST100", "ALL")
+# ABD (USD sanal hesabi) endeks kapsami (2026-12-08) - SADECE USD hesabinin
+# otomatik YENI alimini filtreler (ABD icin Telegram skor bildirimi yok).
+# Dow 30 Nasdaq-100'un alt kumesi DEGIL, uc ayri secenek.
+US_INDEX_SCOPE_OPTIONS = ("DOW30", "NDX100", "SP500", "ALL")
 
 
 def get_paper_criteria() -> dict:
@@ -77,7 +81,8 @@ def get_paper_criteria() -> dict:
     conn = scanner.get_db_connection()
     try:
         row = conn.execute(
-            "SELECT buy_criteria, sell_criteria, notify_criteria, index_scope FROM paper_account WHERE id = 1"
+            "SELECT buy_criteria, sell_criteria, notify_criteria, index_scope, hourly_report_enabled "
+            "FROM paper_account WHERE id = 1"
         ).fetchone()
         if row is None:
             return {
@@ -85,15 +90,52 @@ def get_paper_criteria() -> dict:
                 "sell": list(scanner._DEFAULT_SELL_ZONE),
                 "notify": list(scanner._DEFAULT_NOTIFY_ZONE),
                 "index_scope": scanner._DEFAULT_INDEX_SCOPE,
+                "hourly_report": True,
+                **_get_us_settings(conn),
             }
         return {
             "buy": [s for s in row["buy_criteria"].split(",") if s],
             "sell": [s for s in row["sell_criteria"].split(",") if s],
             "notify": [s for s in row["notify_criteria"].split(",") if s],
             "index_scope": row["index_scope"],
+            "hourly_report": bool(row["hourly_report_enabled"]),
+            **_get_us_settings(conn),
         }
     finally:
         conn.close()
+
+
+def _get_us_settings(conn) -> dict:
+    row = conn.execute("SELECT auto_enabled, index_scope FROM paper_account_usd WHERE id = 1").fetchone()
+    if row is None:
+        return {"us_auto_enabled": False, "us_index_scope": "ALL"}
+    return {"us_auto_enabled": bool(row["auto_enabled"]), "us_index_scope": row["index_scope"]}
+
+
+def set_us_auto_enabled(enabled: bool) -> None:
+    """USD hesabinda otomatik alimi ac/kapa (2026-12-08). Varsayilan KAPALI -
+    ABD backtest'inde sinyal girisleri rastgele girislerden iyi cikmadi (bkz.
+    CLAUDE.md). Kapaliyken acik USD pozisyonlarinin cikis kurallari yine calisir."""
+    with scanner._DB_LOCK:
+        conn = scanner.get_db_connection()
+        try:
+            conn.execute("UPDATE paper_account_usd SET auto_enabled = ? WHERE id = 1", (1 if enabled else 0,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def set_us_index_scope(scope) -> bool:
+    if scope not in US_INDEX_SCOPE_OPTIONS:
+        return False
+    with scanner._DB_LOCK:
+        conn = scanner.get_db_connection()
+        try:
+            conn.execute("UPDATE paper_account_usd SET index_scope = ? WHERE id = 1", (scope,))
+            conn.commit()
+        finally:
+            conn.close()
+    return True
 
 
 def _clean_criteria_labels(labels, allowed) -> str:
@@ -155,6 +197,31 @@ def set_paper_notify_criteria(labels) -> None:
         conn = scanner.get_db_connection()
         try:
             conn.execute("UPDATE paper_account SET notify_criteria = ? WHERE id = 1", (value,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def is_hourly_report_enabled() -> bool:
+    """Saatlik Telegram K/Z raporu acik mi (2026-12-08) - bist_web.py:
+    _maybe_send_hourly_paper_report() her saat basinda okur. Satir/sutun
+    okunamazsa eski davranis (acik) varsayilir."""
+    conn = scanner.get_db_connection()
+    try:
+        row = conn.execute("SELECT hourly_report_enabled FROM paper_account WHERE id = 1").fetchone()
+        return True if row is None else bool(row["hourly_report_enabled"])
+    finally:
+        conn.close()
+
+
+def set_hourly_report_enabled(enabled: bool) -> None:
+    """Saatlik Telegram K/Z raporunu ac/kapa. SADECE otomatik saatlik
+    gonderimi etkiler - /api/paper/report-test (elle test) ve haftalik
+    rapor bundan bagimsiz."""
+    with scanner._DB_LOCK:
+        conn = scanner.get_db_connection()
+        try:
+            conn.execute("UPDATE paper_account SET hourly_report_enabled = ? WHERE id = 1", (1 if enabled else 0,))
             conn.commit()
         finally:
             conn.close()

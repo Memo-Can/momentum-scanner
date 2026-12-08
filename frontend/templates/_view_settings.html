@@ -33,6 +33,22 @@
       </div>
       <div class="sub">Not: Endeks Kapsamı, Telegram sinyal bildirimi İLE otomatik YENİ alımı AYNI anda etkiler (yukarıdaki kriterlerle birlikte çalışır - ikisi de seçili endeks dışındaki hisseler için devre dışı kalır). Zaten açık bir pozisyonun satışını ETKİLEMEZ.</div>
       <div class="criteria-group">
+        <span class="criteria-label">Saatlik Telegram Raporu:</span>
+        <label title="Piyasa açıkken saat başı açık pozisyonların K/Z özetini Telegram'a gönderir."><input type="checkbox" id="criteria-hourly-report"> Gönder</label>
+      </div>
+      <div class="criteria-group">
+        <span class="criteria-label">ABD Otomatik Alım (USD):</span>
+        <label><input type="checkbox" id="criteria-us-auto"> Açık</label>
+      </div>
+      <div class="criteria-group">
+        <span class="criteria-label">ABD Endeks Kapsamı:</span>
+        <label><input type="radio" name="us-index-scope-radio" class="criteria-us-index-scope" value="DOW30"> Dow 30</label>
+        <label><input type="radio" name="us-index-scope-radio" class="criteria-us-index-scope" value="NDX100"> Nasdaq-100</label>
+        <label><input type="radio" name="us-index-scope-radio" class="criteria-us-index-scope" value="SP500"> S&amp;P 500</label>
+        <label><input type="radio" name="us-index-scope-radio" class="criteria-us-index-scope" value="ALL"> Hepsi</label>
+      </div>
+      <div class="sub">Not: ABD için yukarıdaki alım/satış kriterleri ortaktır; ABD'ye özel stop/hedef ve filtreler ayrı bir backtest'le belirlendi, ayrıca bilançoya 2 gün kala otomatik alım yapılmaz. Bu backtest'te (1 yıl, 518 hisse) sinyal girişleri rastgele girişlerden daha iyi sonuç vermedi, bu yüzden ABD otomatik alımı varsayılan olarak KAPALI. ABD için Telegram sinyal bildirimi gönderilmez.</div>
+      <div class="criteria-group">
         <button class="paper-action-btn" id="criteria-save" type="button">Kriterleri Kaydet</button>
         <span id="criteria-msg"></span>
       </div>
@@ -59,6 +75,7 @@ const CRITERIA_LABELS = {
 // CRITERIA_LABELS'tan AYRI tutuldu, farkli bir deger kumesi (skor etiketi
 // DEGIL, endeks adi).
 const INDEX_SCOPE_LABELS = { BIST30: 'BIST 30', BIST100: 'BIST 100', ALL: 'Hepsi' };
+const US_INDEX_SCOPE_LABELS = { DOW30: 'Dow 30', NDX100: 'Nasdaq-100', SP500: 'S&P 500', ALL: 'Hepsi' };
 let criteriaDirty = false;
 
 // Checkbox'lari DB'deki guncel secimle senkronlar - kullanici kaydetmeden
@@ -84,9 +101,19 @@ function renderCriteria(c) {
   const sellText = (c.sell || []).map(v => CRITERIA_LABELS[v] || v).join(', ') || 'YOK (sinyal tersiyle otomatik satış kapalı)';
   const notifyText = (c.notify || []).map(v => CRITERIA_LABELS[v] || v).join(', ') || 'YOK (genel Telegram sinyal bildirimi kapalı)';
   const indexScopeText = INDEX_SCOPE_LABELS[c.index_scope] || INDEX_SCOPE_LABELS.ALL;
+  const hourlyReportOn = c.hourly_report !== false;
+  const hourlyCb = document.getElementById('criteria-hourly-report');
+  if (hourlyCb) hourlyCb.checked = hourlyReportOn;
+  const usAutoOn = c.us_auto_enabled === true;
+  const usAutoCb = document.getElementById('criteria-us-auto');
+  if (usAutoCb) usAutoCb.checked = usAutoOn;
+  document.querySelectorAll('.criteria-us-index-scope').forEach(radio => {
+    radio.checked = radio.value === (c.us_index_scope || 'ALL');
+  });
+  const usScopeText = US_INDEX_SCOPE_LABELS[c.us_index_scope] || US_INDEX_SCOPE_LABELS.ALL;
   const currentEl = document.getElementById('criteria-current');
   if (currentEl) {
-    currentEl.textContent = `Şu an aktif — Alım: ${buyText} | Satış: ${sellText} | Telegram Bildirimi: ${notifyText} | Endeks Kapsamı: ${indexScopeText}`;
+    currentEl.textContent = `Şu an aktif — Alım: ${buyText} | Satış: ${sellText} | Telegram Bildirimi: ${notifyText} | Endeks Kapsamı: ${indexScopeText} | Saatlik Rapor: ${hourlyReportOn ? 'Açık' : 'Kapalı'} | ABD Otomatik Alım: ${usAutoOn ? 'Açık' : 'Kapalı'} (${usScopeText})`;
   }
 }
 
@@ -113,7 +140,7 @@ function openSettingsPanel() {
 }
 
 if (LOGGED_IN) {
-  document.querySelectorAll('.criteria-buy, .criteria-sell, .criteria-notify, .criteria-index-scope').forEach(cb => {
+  document.querySelectorAll('.criteria-buy, .criteria-sell, .criteria-notify, .criteria-index-scope, #criteria-hourly-report, #criteria-us-auto, .criteria-us-index-scope').forEach(cb => {
     cb.addEventListener('change', () => { criteriaDirty = true; });
   });
 
@@ -124,11 +151,15 @@ if (LOGGED_IN) {
     const notify = Array.from(document.querySelectorAll('.criteria-notify:checked')).map(cb => cb.value);
     const indexScopeChecked = document.querySelector('.criteria-index-scope:checked');
     const index_scope = indexScopeChecked ? indexScopeChecked.value : 'ALL';
+    const hourly_report = document.getElementById('criteria-hourly-report').checked;
+    const us_auto_enabled = document.getElementById('criteria-us-auto').checked;
+    const usScopeChecked = document.querySelector('.criteria-us-index-scope:checked');
+    const us_index_scope = usScopeChecked ? usScopeChecked.value : 'ALL';
     try {
       const res = await fetch('/api/settings/criteria', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ buy, sell, notify, index_scope }),
+        body: JSON.stringify({ buy, sell, notify, index_scope, hourly_report, us_auto_enabled, us_index_scope }),
       });
       if (!res.ok) { msg.textContent = 'Güncellenemedi.'; return; }
       criteriaDirty = false;

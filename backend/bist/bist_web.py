@@ -50,6 +50,12 @@ import bist_paper_trading as paper_trading  # noqa: E402
 import bist_scanner as scanner  # noqa: E402
 import settings  # noqa: E402
 import yfinance as yf  # noqa: E402
+
+# ABD sekmesi (2026-12-08) - backend/us/ (us_market_data/us_web) sys.path'e
+# eklenir; bagimlilik TEK yonlu (us_* modulleri bist_web'i import ETMEZ).
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "us"))
+import us_market_data as us_market  # noqa: E402
+import us_web  # noqa: E402
 from flask import Flask, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash
@@ -236,6 +242,22 @@ def _cache_set(cache_key, value):
     return value
 
 
+def _resolve_scan_market() -> str:
+    """Hisse tablosu/grafik uclarinin piyasasi (2026-12-08, ABD sekmesi):
+    ?market=US ise ABD, aksi halde (eksik/gecersiz) BIST."""
+    return "US" if (request.args.get("market") or "").upper() == "US" else "BIST"
+
+
+def _scan_state(market: str):
+    """(state_dict, lock) - BIST ya da ABD tarama state'i."""
+    return (us_web.us_state, us_web.us_state_lock) if market == "US" else (_state, _state_lock)
+
+
+def _db_key(ticker: str, market: str) -> str:
+    """Ortak skor/isaret tablolarindaki anahtar - ABD icin "US:" onekli."""
+    return (us_market.US_KEY_PREFIX + ticker) if market == "US" else ticker
+
+
 def _skeleton_row(ticker: str, price, daily_pct) -> dict:
     """Birlesik havuzun (BIST100+ilk 300 kazandiran) DISINDA kalan, sadece
     fetch_all_bist_quotes()'un ucuz toplu taramasindan gorulen hisseler icin
@@ -302,12 +324,8 @@ def _run_scan():
     # bulamadigi icin stop/hedef/GUCLU_SAT kontrolu YAPILAMAZ, pozisyon
     # sonsuza kadar acik kalir (gercekten yasandi - bkz. USHOL, 2026-10-23).
     open_paper_tickers = [f"{p['ticker']}.IS" for p in paper_trading.get_paper_positions()]
-    # Manuel takip listesindeki ticker'lar da AYNI sebeple havuza eklenir -
-    # kullanici henuz almadigi bir hisseyi izlemeye aldiginda, o hisse
-    # BIST100/gunun kazandiranlari disindaysa bile fiyat gorebilsin diye.
-    watchlist_tickers = [f"{w['ticker']}.IS" for w in paper_trading.get_paper_watchlist()]
     all_tickers = list(
-        dict.fromkeys(market_data.BIST100_TICKERS + top_gainers + open_paper_tickers + watchlist_tickers)
+        dict.fromkeys(market_data.BIST100_TICKERS + top_gainers + open_paper_tickers)
     )
 
     rows_by_ticker, _still_missing = market_data.fetch_with_retry(all_tickers) if all_tickers else ({}, [])
@@ -400,6 +418,10 @@ def _maybe_send_hourly_paper_report(rows) -> None:
     ana tarama/sanal al-sat akisini bozmamali."""
     global _last_paper_report_hour_key
     if not scanner.is_market_open():
+        return
+    # Ayarlar ekranindan kapatilabilir (2026-12-08) - kapaliyken saat
+    # anahtari da ilerletilmez, ayar acilinca o saatin raporu yine gider.
+    if not settings.is_hourly_report_enabled():
         return
     hour_key = datetime.now().strftime("%Y-%m-%d %H")
     if hour_key == _last_paper_report_hour_key:
@@ -642,9 +664,14 @@ def api_admin_logs():
 
 @app.route("/api/rows")
 def api_rows():
-    _ensure_scanned_once()
-    with _state_lock:
-        state_copy = dict(_state)
+    market = _resolve_scan_market()
+    if market == "US":
+        us_web.ensure_us_scanned_once(_scan_lock)
+    else:
+        _ensure_scanned_once()
+    state, lock = _scan_state(market)
+    with lock:
+        state_copy = dict(state)
         rows = list(state_copy["rows"])
     if not _is_logged_in():
         rows = [_strip_signal_fields_from_row(r) for r in rows]
@@ -667,6 +694,7 @@ def api_set_ticker_flag(ticker: str):
     orada) - bu endpoint'in KENDİSİ paper trading'e dokunmaz, sadece veriyi
     yazar."""
     ticker = ticker.strip().upper()
+    market = _resolve_scan_market()
     data = request.get_json(silent=True) or {}
     flag = data.get("flag") or None
     note = (data.get("note") or "").strip() or None
@@ -674,13 +702,14 @@ def api_set_ticker_flag(ticker: str):
         return jsonify({"error": f"flag için geçerli değerler: {', '.join(scanner.TICKER_FLAG_OPTIONS)} ya da boş"}), 400
     if note is not None and len(note) > scanner.TICKER_NOTE_MAX_LEN:
         return jsonify({"error": f"not en fazla {scanner.TICKER_NOTE_MAX_LEN} karakter olabilir"}), 400
-    scanner.set_ticker_flag(ticker, flag, note)
+    scanner.set_ticker_flag(_db_key(ticker, market), flag, note)
     # _state["rows"]'daki ilgili satiri da DOGRUDAN guncelliyoruz - degisiklik
     # bir sonraki tarama dongusunu (en fazla 5 dakika) beklemeden, HEMEN
     # bir sonraki /api/rows isteginde yansisin diye (scanner.set_ticker_flag()
     # SADECE kendi cache'ini/DB'yi gunceller, _state bist_web.py'de).
-    with _state_lock:
-        for r in _state["rows"]:
+    state, lock = _scan_state(market)
+    with lock:
+        for r in state["rows"]:
             if r["ticker"] == ticker:
                 r["ticker_flag"] = flag
                 r["ticker_note"] = note
@@ -708,7 +737,11 @@ _raw_history_locks_guard = threading.Lock()
 RAW_HISTORY_CACHE_TTL = scanner.BIST_REFRESH_SECONDS - 5
 
 
-def _get_raw_history(ticker: str):
+def _get_raw_history(ticker: str, market: str = "BIST"):
+    # ABD hisseleri Yahoo'da soneksiz (AAPL), BIST'te ".IS" - onbellek anahtari
+    # da Yahoo sembolu (iki piyasanin ayni kodu ayni girdiyi paylasmasin).
+    yahoo_ticker = ticker if market == "US" else f"{ticker}.IS"
+    ticker = yahoo_ticker
     cached = _raw_history_cache.get(ticker)
     if cached and time.time() - cached[0] < RAW_HISTORY_CACHE_TTL:
         return cached[1]
@@ -720,7 +753,6 @@ def _get_raw_history(ticker: str):
         cached = _raw_history_cache.get(ticker)
         if cached and time.time() - cached[0] < RAW_HISTORY_CACHE_TTL:
             return cached[1]
-        yahoo_ticker = f"{ticker}.IS"
         hist = yf.Ticker(yahoo_ticker).history(period="1y", interval="1d", auto_adjust=False)
         _raw_history_cache[ticker] = (time.time(), hist)
         return hist
@@ -762,13 +794,14 @@ def api_history(ticker: str):
     icin 1 yillik OHLC. Ham veri /api/indicators ile paylasilir (bkz.
     _get_raw_history) - ayri bir Yahoo istegi yapmaz."""
     range_key = _resolve_chart_range()
-    cache_key = ("history", ticker, range_key)
+    market = _resolve_scan_market()
+    cache_key = ("history", market, ticker, range_key)
     cached = _cache_get(cache_key)
     if cached is not None:
         return jsonify(cached)
 
     try:
-        hist = _get_raw_history(ticker)
+        hist = _get_raw_history(ticker, market)
     except Exception as e:
         # Ham exception metni (Yahoo/yfinance ic detaylari) istemciye
         # sizdirilmiyor - sadece sunucu logunda tutulur (2026-11-02, guvenlik
@@ -822,7 +855,8 @@ def api_score_history(ticker: str):
     bastan taramak grafigi saniyelerce yavaslatiyordu), artik ne dosya
     taramasi ne de tam tabloyu belleğe yukleme gerekiyor."""
     logged_in = _is_logged_in()
-    cache_key = ("score-history", ticker, logged_in)
+    market = _resolve_scan_market()
+    cache_key = ("score-history", market, ticker, logged_in)
     cached = _cache_get(cache_key)
     if cached is not None:
         return jsonify(cached)
@@ -831,7 +865,7 @@ def api_score_history(ticker: str):
         cutoff_ts = _SCORE_HISTORY_NO_LIMIT_TS
     else:
         cutoff_ts = (datetime.now() - timedelta(days=SCORE_HISTORY_WINDOW_DAYS_GUEST)).strftime("%Y-%m-%d 00:00:00")
-    rows = scanner.get_score_history(ticker, cutoff_ts)
+    rows = scanner.get_score_history(_db_key(ticker, market), cutoff_ts)
 
     live_rows = [r for r in rows if r["source"] == "live"]
     backfill_rows = [r for r in rows if r["source"] == "backfill"]
@@ -860,13 +894,14 @@ def api_indicators(ticker: str):
     isinma payi eksikligi olmaz. Ham veri /api/history ile paylasilir - ayri
     bir Yahoo istegi yapmaz."""
     range_key = _resolve_chart_range()
-    cache_key = ("indicators", ticker, range_key)
+    market = _resolve_scan_market()
+    cache_key = ("indicators", market, ticker, range_key)
     cached = _cache_get(cache_key)
     if cached is not None:
         return jsonify(_strip_signal_fields_from_indicators(cached))
 
     try:
-        hist = _get_raw_history(ticker)
+        hist = _get_raw_history(ticker, market)
     except Exception as e:
         print(f"api_indicators({ticker}) hatasi:", e)
         return jsonify({"error": "veri alınamadı"}), 502
@@ -906,12 +941,22 @@ def api_indicators(ticker: str):
     return jsonify(_strip_signal_fields_from_indicators(full_data))
 
 
+def _resolve_paper_market() -> str:
+    """Sanal Al-Sat'in BIST/USD sekmesi (2026-12-08) - ?market= ya da JSON
+    body'deki "market" alani. Gecersiz/eksikse sessizce BIST'e duser."""
+    market = request.args.get("market")
+    if market is None and request.is_json:
+        market = (request.get_json(silent=True) or {}).get("market")
+    market = (market or "BIST").upper()
+    return market if market in paper_trading.PAPER_MARKETS else "BIST"
+
+
 @app.route("/api/paper/summary")
 @_login_required
 def api_paper_summary():
     """Sanal al-sat hesabinin ozeti: nakit, equity, toplam/gerceklesmis/
     gerceklesmemis K-Z, kazanma orani. bkz. paper_trading.run_paper_trading_cycle()."""
-    return jsonify(paper_trading.get_paper_summary())
+    return jsonify(paper_trading.get_paper_summary(_resolve_paper_market()))
 
 
 @app.route("/api/paper/positions")
@@ -928,12 +973,16 @@ def api_paper_positions():
     katmani GEREKMIYOR (bkz. CLAUDE.md "Sinyal bilgisi artik login olmayan
     kullaniciya gosterilmiyor" - o politika zaten login-only endpoint'leri
     kapsamiyor)."""
-    positions = paper_trading.get_paper_positions()
-    with _state_lock:
-        price_by_ticker = {r["ticker"]: r["price"] for r in _state["rows"]}
-        score_by_ticker = {r["ticker"]: r.get("score") for r in _state["rows"]}
-        score_since_by_ticker = {r["ticker"]: r.get("score_since") for r in _state["rows"]}
-        daily_pct_by_ticker = {r["ticker"]: r.get("daily") for r in _state["rows"]}
+    market = _resolve_paper_market()
+    positions = paper_trading.get_paper_positions(market)
+    # USD pozisyonlari ABD taramasinin satirlariyla zenginlestirilir (2026-12-08).
+    state, lock = _scan_state("US" if market == "USD" else "BIST")
+    with lock:
+        rows_for_market = list(state["rows"])
+        price_by_ticker = {r["ticker"]: r["price"] for r in rows_for_market}
+        score_by_ticker = {r["ticker"]: r.get("score") for r in rows_for_market}
+        score_since_by_ticker = {r["ticker"]: r.get("score_since") for r in rows_for_market}
+        daily_pct_by_ticker = {r["ticker"]: r.get("daily") for r in rows_for_market}
 
     enriched = []
     for pos in positions:
@@ -964,7 +1013,7 @@ def api_paper_positions():
 @_login_required
 def api_paper_trades():
     """Kapanmis sanal islemler (en yeni once)."""
-    return jsonify(paper_trading.get_paper_trades())
+    return jsonify(paper_trading.get_paper_trades(market=_resolve_paper_market()))
 
 
 @app.route("/api/paper/trades/<int:trade_id>/note", methods=["POST"])
@@ -1018,7 +1067,7 @@ def api_paper_equity():
     range_key = _resolve_paper_equity_range()
     days = PAPER_EQUITY_RANGE_DAYS[range_key]
     cutoff_ts = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
-    return jsonify(paper_trading.get_paper_equity_history(cutoff_ts))
+    return jsonify(paper_trading.get_paper_equity_history(cutoff_ts, _resolve_paper_market()))
 
 
 @app.route("/api/paper/cash", methods=["POST"])
@@ -1033,7 +1082,7 @@ def api_paper_set_cash():
         return jsonify({"error": "geçerli bir tutar (amount) gerekli"}), 400
     if amount < 0:
         return jsonify({"error": "tutar negatif olamaz"}), 400
-    paper_trading.set_paper_cash(amount)
+    paper_trading.set_paper_cash(amount, _resolve_paper_market())
     return jsonify({"status": "ok", "cash": amount})
 
 
@@ -1052,7 +1101,7 @@ def api_paper_set_max_positions():
         return jsonify({
             "error": f"pozisyon sayısı {paper_trading.PAPER_MAX_POSITIONS_MIN} ile {paper_trading.PAPER_MAX_POSITIONS_MAX} arasında olmalı"
         }), 400
-    paper_trading.set_paper_max_positions(n)
+    paper_trading.set_paper_max_positions(n, _resolve_paper_market())
     return jsonify({"status": "ok", "max_positions": n})
 
 
@@ -1086,6 +1135,18 @@ def api_settings_criteria():
     sell = data.get("sell")
     notify = data.get("notify")
     index_scope = data.get("index_scope")
+    hourly_report = data.get("hourly_report")
+    if hourly_report is not None and not isinstance(hourly_report, bool):
+        return jsonify({"error": "hourly_report alanı true/false olmalı"}), 400
+    # ABD (USD hesabi) ayarlari - 2026-12-08, opsiyonel.
+    us_auto = data.get("us_auto_enabled")
+    if us_auto is not None and not isinstance(us_auto, bool):
+        return jsonify({"error": "us_auto_enabled alanı true/false olmalı"}), 400
+    us_index_scope = data.get("us_index_scope")
+    if us_index_scope is not None and us_index_scope not in settings.US_INDEX_SCOPE_OPTIONS:
+        return jsonify({
+            "error": f"us_index_scope için geçerli değerler: {', '.join(settings.US_INDEX_SCOPE_OPTIONS)}"
+        }), 400
     if not isinstance(buy, list) or not isinstance(sell, list):
         return jsonify({"error": "buy ve sell alanları liste olmalı"}), 400
     if notify is not None and not isinstance(notify, list):
@@ -1112,7 +1173,16 @@ def api_settings_criteria():
         settings.set_paper_notify_criteria(notify)
     if index_scope is not None:
         settings.set_index_scope(index_scope)
-    return jsonify({"status": "ok", "buy": buy, "sell": sell, "notify": notify, "index_scope": index_scope})
+    if hourly_report is not None:
+        settings.set_hourly_report_enabled(hourly_report)
+    if us_auto is not None:
+        settings.set_us_auto_enabled(us_auto)
+    if us_index_scope is not None:
+        settings.set_us_index_scope(us_index_scope)
+    return jsonify({
+        "status": "ok", "buy": buy, "sell": sell, "notify": notify,
+        "index_scope": index_scope, "hourly_report": hourly_report,
+    })
 
 
 @app.route("/api/paper/reset", methods=["POST"])
@@ -1136,61 +1206,8 @@ def api_paper_reset():
             return jsonify({"error": "geçerli bir başlangıç tutarı (amount) gerekli"}), 400
         if amount <= 0:
             return jsonify({"error": "tutar sıfırdan büyük olmalı"}), 400
-    paper_trading.reset_paper_trading(amount)
+    paper_trading.reset_paper_trading(amount, _resolve_paper_market())
     return jsonify({"status": "ok", "cash": amount})
-
-
-@app.route("/api/paper/watchlist", methods=["GET", "POST"])
-@_login_required
-def api_paper_watchlist():
-    """GET: manuel takip listesini guncel fiyatla doner. POST: body
-    {ticker} ile listeye ekler."""
-    if request.method == "POST":
-        data = request.get_json(silent=True) or {}
-        ticker = (data.get("ticker") or "").strip().upper()
-        if not ticker:
-            return jsonify({"error": "ticker gerekli"}), 400
-        paper_trading.add_to_paper_watchlist(ticker)
-        return jsonify({"status": "ok"})
-
-    watchlist = paper_trading.get_paper_watchlist()
-    with _state_lock:
-        price_by_ticker = {r["ticker"]: r["price"] for r in _state["rows"]}
-        score_by_ticker = {r["ticker"]: r.get("score") for r in _state["rows"]}
-        score_since_by_ticker = {r["ticker"]: r.get("score_since") for r in _state["rows"]}
-        daily_pct_by_ticker = {r["ticker"]: r.get("daily") for r in _state["rows"]}
-    # Kaynak farki YOK (auto ya da manual) - bir hisse ZATEN acik bir
-    # pozisyondaysa (hangi yoldan acilmis olursa olsun) takip listesinde
-    # "Al" butonu yerine "Pozisyon acik" gosterilmeli (2026-11-02'de
-    # duzeltildi - eskiden SADECE manual pozisyonlara bakiliyordu, auto
-    # tarafindan zaten alinmis bir hisse icin hala "Al" butonu gorunup
-    # tekrar manuel alim yapilabiliyordu, bkz. CLAUDE.md).
-    open_tickers = {p["ticker"] for p in paper_trading.get_paper_positions()}
-    # Skor/Skor Zamani (2026-11-09'da eklendi, kullanici istegi: "manuel
-    # takibe alinanlara da skor koy" - Acik Pozisyonlar'a eklenen AYNI
-    # alanlar, bkz. CLAUDE.md "Sanal Al-Sat acik pozisyonlarina Skor sutunu
-    # eklendi") - _state["rows"]'tan, EK bir Yahoo/DB sorgusu GEREKMEZ.
-    # daily_pct (2026-11-10'da eklendi, AYNI gerekce/kaynak) - bkz. yukaridaki
-    # api_paper_positions()'daki AYNI alan.
-    enriched = [
-        {
-            **w,
-            "current_price": price_by_ticker.get(w["ticker"]),
-            "has_open_position": w["ticker"] in open_tickers,
-            "score": score_by_ticker.get(w["ticker"]),
-            "score_since": score_since_by_ticker.get(w["ticker"]),
-            "daily_pct": daily_pct_by_ticker.get(w["ticker"]),
-        }
-        for w in watchlist
-    ]
-    return jsonify(enriched)
-
-
-@app.route("/api/paper/watchlist/<ticker>", methods=["DELETE"])
-@_login_required
-def api_paper_watchlist_remove(ticker: str):
-    paper_trading.remove_from_paper_watchlist(ticker.strip().upper())
-    return jsonify({"status": "ok"})
 
 
 @app.route("/api/paper/manual-buy", methods=["POST"])
@@ -1213,16 +1230,20 @@ def api_paper_manual_buy():
     if not ticker:
         return jsonify({"error": "ticker gerekli"}), 400
 
-    with _state_lock:
-        row_by_ticker = {r["ticker"]: r for r in _state["rows"]}
+    market = _resolve_paper_market()  # BIST (TL) ya da USD ($, ABD taramasi)
+    state, lock = _scan_state("US" if market == "USD" else "BIST")
+    with lock:
+        row_by_ticker = {r["ticker"]: r for r in state["rows"]}
     row = row_by_ticker.get(ticker)
     price = row["price"] if row else None
     if price is None or price != price:
         return jsonify({"error": f"{ticker} için güncel fiyat yok"}), 400
 
-    result = paper_trading.manual_buy(ticker, allocation, price, row.get("swing_stop"), row.get("swing_target"))
+    result = paper_trading.manual_buy(
+        ticker, allocation, price, row.get("swing_stop"), row.get("swing_target"), market=market
+    )
     if result is None:
-        return jsonify({"error": "alım başarısız - tutar geçersiz, nakit yetersiz, bu hissede zaten açık pozisyon var ya da 5 pozisyon limiti dolu"}), 400
+        return jsonify({"error": "alım başarısız - tutar geçersiz, nakit yetersiz, bu hissede zaten açık pozisyon var ya da pozisyon limiti dolu"}), 400
     return jsonify(result)
 
 
@@ -1238,13 +1259,16 @@ def api_paper_manual_sell():
     except (TypeError, ValueError):
         return jsonify({"error": "geçerli bir trade_id gerekli"}), 400
 
-    positions = {p["id"]: p for p in paper_trading.get_paper_positions()}
+    positions = {
+        p["id"]: p for m in paper_trading.PAPER_MARKETS for p in paper_trading.get_paper_positions(m)
+    }
     pos = positions.get(trade_id)
     if pos is None:
         return jsonify({"error": "pozisyon bulunamadı"}), 404
 
-    with _state_lock:
-        price_by_ticker = {r["ticker"]: r["price"] for r in _state["rows"]}
+    state, lock = _scan_state("US" if pos["market"] == "USD" else "BIST")
+    with lock:
+        price_by_ticker = {r["ticker"]: r["price"] for r in state["rows"]}
     price = price_by_ticker.get(pos["ticker"])
     if price is None or price != price:
         return jsonify({"error": f"{pos['ticker']} için güncel fiyat yok"}), 400
@@ -1309,6 +1333,7 @@ def api_paper_weekly_report_test():
 # tasarlandi, degistirilmemeli.
 threading.Thread(target=_scan_loop, daemon=True).start()
 threading.Thread(target=_market_scan_loop, daemon=True).start()
+us_web.start_us_scan_thread(_scan_lock)
 
 if __name__ == "__main__":
     # Sadece LOKAL gelistirme icin (python3 bist_web.py) - production'da

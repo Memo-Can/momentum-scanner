@@ -19,6 +19,18 @@
 // calistigi ANDA degerlendiriliyor, daha sonraya birakilamaz.
 const REFRESH_SECONDS = {{ refresh_seconds }};
 const LOGGED_IN = {{ 'true' if logged_in else 'false' }};
+// Hisse tablosu/grafik piyasasi (2026-12-08, ABD sekmesi): 'BIST' | 'US'.
+// Diger tum script'ler bunu top-level'da okudugu icin EN BASTA tanimli.
+// URL'de "#us-aapl" varsa (ABD hissesi linki) ABD ile baslar.
+let scanMarket = 'BIST';
+try {
+  if (location.hash.toLowerCase().startsWith('#us-')) scanMarket = 'US';
+  else if (localStorage.getItem('scanMarket') === 'US') scanMarket = 'US';
+} catch (e) {
+  // localStorage erisilemez - varsayilan BIST
+}
+// Tarama piyasasinin Sanal Al-Sat hesap karsiligi (US -> USD hesabi).
+function paperMarketFor(market) { return market === 'US' ? 'USD' : 'BIST'; }
 </script>
 
 <header>
@@ -47,14 +59,12 @@ const LOGGED_IN = {{ 'true' if logged_in else 'false' }};
 </header>
 
 <div id="market-tabs">
+  <button class="market-tab-btn scan-market-btn" data-scan-market="BIST" type="button">BIST</button>
+  <button class="market-tab-btn scan-market-btn" data-scan-market="US" type="button">ABD</button>
   {% if logged_in %}
   <button id="paper-view-toggle" class="market-tab-btn" type="button">Sanal Al-Sat</button>
   {% endif %}
-  <select id="index-filter-select" title="Endeks filtresi">
-    <option value="ALL">Hepsi</option>
-    <option value="BIST30">BIST 30</option>
-    <option value="BIST100">BIST 100</option>
-  </select>
+  <select id="index-filter-select" title="Endeks filtresi"></select>
   <div id="search-wrap">
     <input type="text" id="search-input" placeholder="Ara..." autocomplete="off">
     <span id="search-clear">&times;</span>
@@ -94,7 +104,7 @@ const LOGGED_IN = {{ 'true' if logged_in else 'false' }};
 // ORTAK/PAYLASILAN JS - hisse tablosu (_view_stocks.html), Sanal Al-Sat
 // (_view_paper_trading.html) VE yan panel (_view_graphic.html) tarafindan
 // birlikte kullanilir: genel bicimlendiriciler, market seridi, showView()
-// ve paylasilan Sanal Al-Sat state'i (watchlistTickers). Web tarayici
+// ve paylasilan Sanal Al-Sat state'i (paperOpenTickers). Web tarayici
 // bildirimi (eski "Bildirimler: Acik/Kapali" butonu, Notification API,
 // al/sat_beep.wav sesleri) 2026-11-03'te TAMAMEN KALDIRILDI - bkz. CLAUDE.md
 // "Web bildirimleri kaldirildi" - artik TEK bildirim kanali Telegram.
@@ -187,11 +197,13 @@ function escapeHtml(s) {
   return div.innerHTML;
 }
 
-// Manuel takip listesindeki ticker'lar - hem _view_graphic.html'in
-// updateWatchlistToggleButton()'u okuyor hem _view_paper_trading.html
-// yaziyor, bu yuzden PAYLASILAN bu ortak script'te duruyor (hangisinde
-// tanimli olsaydi diger "tanimsiz degisken" hatasi alirdi).
-let watchlistTickers = new Set();
+// BIST sanal hesabinda su an acik pozisyonu olan ticker'lar - hem
+// _view_graphic.html'in updatePaperPositionButton()'u okuyor hem
+// _view_paper_trading.html yaziyor, bu yuzden PAYLASILAN bu ortak script'te
+// duruyor (hangisinde tanimli olsaydi diger "tanimsiz degisken" hatasi
+// alirdi). Manuel Takip Listesi 2026-12-08'de kaldirildi, bu Set onun
+// yerini aldi.
+let paperOpenTickers = { BIST: new Set(), USD: new Set() };  // hesap -> acik pozisyon ticker'lari
 
 // Sanal Al-Sat (paper trading) - ana tablo ile AYNI sayfada, header/footer/
 // yan panel (_view_graphic.html) SABIT kalirken sadece #table-wrap'in icindeki

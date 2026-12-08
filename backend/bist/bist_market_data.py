@@ -185,6 +185,9 @@ def fetch_market_indicators():
     eur_price, eur_pct = _quote_price_and_pct("EURTRY=X")
     gbp_price, gbp_pct = _quote_price_and_pct("GBPTRY=X")
     xu100_price, xu100_pct = _quote_price_and_pct("XU100.IS")
+    # ABD sekmesi (2026-12-08) - ABD'nin kiyas endeksleri de seritte.
+    spx_price, spx_pct = _quote_price_and_pct("^GSPC")
+    ndx_price, ndx_pct = _quote_price_and_pct("^NDX")
     btc_price, btc_pct = _quote_price_and_pct("BTC-USD")
     gold_oz_price, gold_oz_pct = _quote_price_and_pct("GC=F")
     silver_oz_price, silver_oz_pct = _quote_price_and_pct("SI=F")
@@ -206,6 +209,8 @@ def fetch_market_indicators():
 
     return [
         {"label": "BIST100", "price": xu100_price, "pct": xu100_pct, "unit": ""},
+        {"label": "S&P 500", "price": spx_price, "pct": spx_pct, "unit": ""},
+        {"label": "Nasdaq 100", "price": ndx_price, "pct": ndx_pct, "unit": ""},
         {"label": "Dolar", "price": usd_price, "pct": usd_pct, "unit": "TL"},
         {"label": "Euro", "price": eur_price, "pct": eur_pct, "unit": "TL"},
         {"label": "Sterlin", "price": gbp_price, "pct": gbp_pct, "unit": "TL"},
@@ -450,14 +455,16 @@ def fetch_row(ticker: str):
         return None
 
 
-def fetch_all(tickers, max_workers: int = 12):
+def fetch_all(tickers, max_workers: int = 12, fetch_fn=None):
     """Sonucu, GONDERILEN ticker'a (orn. 'AKBNK.IS') gore anahtarlanmis bir
     sozluk olarak dondurur - row['ticker'] (goruntu icin '.IS' soneki
     temizlenmis hali, orn. 'AKBNK') ile KARISTIRILMAMALI. fetch_with_retry'nin
     basarili/basarisiz takibi bu ayrimi korumaya bagli (bkz. fetch_with_retry)."""
     results = {}
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = {pool.submit(fetch_row, t): t for t in tickers}
+        # fetch_fn (2026-12-08): ABD tarayicisi (backend/us/us_market_data.py)
+        # ayni thread/retry altyapisini kendi satir fonksiyonuyla kullanir.
+        futures = {pool.submit(fetch_fn or fetch_row, t): t for t in tickers}
         for future in as_completed(futures):
             ticker = futures[future]
             row = future.result()
@@ -466,7 +473,7 @@ def fetch_all(tickers, max_workers: int = 12):
     return results
 
 
-def fetch_with_retry(tickers, max_workers: int = 12, max_retries: int = MAX_RETRIES):
+def fetch_with_retry(tickers, max_workers: int = 12, max_retries: int = MAX_RETRIES, fetch_fn=None):
     """Basarisiz (None donen) hisseleri birkac kez tekrar dener,
     boylece gecici agi/istek hatalari yuzunden hisse eksik kalmaz.
 
@@ -492,7 +499,7 @@ def fetch_with_retry(tickers, max_workers: int = 12, max_retries: int = MAX_RETR
             break
         if attempt > 0:
             time.sleep(RETRY_BACKOFF_SECONDS)
-        rows_by_ticker.update(fetch_all(pending, max_workers=max_workers))
+        rows_by_ticker.update(fetch_all(pending, max_workers=max_workers, fetch_fn=fetch_fn))
         pending = [t for t in pending if t not in rows_by_ticker]
 
     return rows_by_ticker, pending
