@@ -1034,6 +1034,13 @@ Kullanıcı isteği: "Amerikan borsası için ayrı bir tab yapacaz, grafikler a
 
 Kullanıcı önce "5 dakikada bir çalışan servisleri 10 dakika yap" dedi (`app_settings.json`'da `BIST_REFRESH_SECONDS`/`US_REFRESH_SECONDS` 300→600), hemen ardından "5 dakika olacak şekilde yeniden revize et" dedi → ikisi de tekrar **300**. Not: aralık TEK yerden (`app_settings.json`) yönetiliyor; tarama döngüleri, şerit, önbellek TTL'leri, frontend `REFRESH_SECONDS` ve sağlık uyarısı süresi otomatik uyuyor. Değiştirilirse Skor Geçmişi'ndeki "5 Dakikalık" sekme etiketi (`_view_graphic.html`) de elle güncellenmeli.
 
+## "Sorunlu" işaretli hisse artık hiçbir yoldan alınmıyor (2026-12-08)
+
+Kullanıcı isteği: "işaret tarafında sorunlu olarak işaretlendiyse hisseleri hiçbir şekilde almasın." Eskiden (2026-11-09) "Sorunlu" sadece OTOMATİK alımı durduruyordu, elle alıma bilerek izin veriliyordu — bu kaldırıldı.
+- `bist_paper_trading.is_ticker_blocked(ticker, market)` (bellek-içi işaret cache'i, USD için `US:` önekli anahtar) — `manual_buy()` en başta buna bakıp `None` döner; `/api/paper/manual-buy` aynı kontrolü yapıp açık bir mesajla 400 döner ("... 'Sorunlu' olarak işaretli - alım yapılamaz").
+- Yan paneldeki buton işaretliyse "Sorunlu - Alınamaz" olarak devre dışı (`updatePaperPositionButton()` `latestRows`'tan bakar; `renderTable()` her çizimde butonu tazeler, işaret değişince hemen yansır). İşaret paneli ve tablo tooltip metinleri güncellendi.
+- **Değişmeyen:** "Sorunlu" hissede açık bir pozisyon varsa otomatik SATIŞ yine durur (2026-11-10 kuralı), kullanıcı elle "Sat" ile kapatabilir.
+
 ## Bilinen tuzaklar / dersler (tekrar düşmemek için)
 
 - **Yahoo rate-limit:** Tam piyasa (~628 hisse × 3 istek/hisse) taraması art arda/sık yapılınca `YFRateLimitError` ve "Invalid Crumb" hatalarına yol açıyor. Hem yerel sandbox hem VPS bunu yaşadı. Büyük hacimli canlı test yapmadan önce düşün; gerçekten gerekliyse VPS'in kendi (genelde daha "temiz") IP'sinden doğal 5 dakikalık döngülerle gözlemle, art arda patlamalar yapma.

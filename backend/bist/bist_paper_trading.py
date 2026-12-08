@@ -352,8 +352,8 @@ def run_paper_trading_cycle(rows, market: str = "BIST", key_prefix: str = "",
                 if row.get("ticker_flag") == "SIKINTILI":
                     continue  # kullanici bu hisseyi elle "Sorunlu" isaretlemis - GUCLU_AL/MUTLAK_AL
                     # gelse bile otomatik alim YAPILMAZ (2026-11-09'da eklendi, bkz. CLAUDE.md
-                    # "Hisse isaretleri" - kullanicinin acik istegi). Manuel alim bundan ETKILENMEZ -
-                    # kullanici isterse "Sorunlu" isaretli bir hisseyi yine de elle alabilir.
+                    # "Hisse isaretleri" - kullanicinin acik istegi). 2026-12-08'den beri manuel
+                    # alim da engelli (bkz. manual_buy) - "Sorunlu" hisse HICBIR yoldan alinmaz.
                 if index_scope == "BIST30" and not row.get("bist30"):
                     continue  # kullanici kapsami BIST30'a daraltmis - bu hisse BIST30'da degil
                 if index_scope == "BIST100" and not row.get("bist100"):
@@ -549,6 +549,14 @@ def reset_paper_trading(starting_balance: float | None = None, market: str = "BI
             conn.close()
 
 
+def is_ticker_blocked(ticker: str, market: str = "BIST") -> bool:
+    """Hisse kullanici tarafindan "Sorunlu" isaretlenmis mi - bellek-ici
+    isaret cache'inden (DB'ye gitmez). USD hesabi ABD hisseleri icin "US:"
+    onekli anahtara bakar."""
+    key = ("US:" + ticker) if market == "USD" else ticker
+    return scanner.get_all_ticker_flags().get(key, (None, None))[0] == "SIKINTILI"
+
+
 def manual_buy(ticker: str, allocation: float, price: float, swing_stop=None, swing_target=None, market: str = "BIST"):
     """Kullanicinin elle, istedigi an, istedigi tutarla satin almasi.
     Basarisizsa (tutar<=0, fiyat gecersiz, nakit yetersiz, bu ticker'da
@@ -569,6 +577,12 @@ def manual_buy(ticker: str, allocation: float, price: float, swing_stop=None, sw
     swing_stop/target yoksa aday TAMAMEN atlanir) burada bu EKSIKLIK alimi
     bloke etmemeli."""
     if allocation <= 0 or price != price or price <= 0:
+        return None
+    # "Sorunlu" (SIKINTILI) isaretli hisse HICBIR sekilde alinmaz (2026-12-08,
+    # kullanici istegi: "sorunlu olarak isaretlendiyse hisseleri hicbir sekilde
+    # almasin") - eskiden sadece otomatik alim engelliydi, elle alima izin
+    # veriliyordu. Isaret anahtari ABD icin "US:" onekli (bkz. us_market_data).
+    if is_ticker_blocked(ticker, market):
         return None
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with scanner._DB_LOCK:

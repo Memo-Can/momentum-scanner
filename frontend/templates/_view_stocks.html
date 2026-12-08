@@ -5,7 +5,7 @@
       <th class="left" data-key="_default" data-type="default" data-tip="Sıralamadaki yeri: önce Skor gücü (GÜÇLÜ AL en üstte, GÜÇLÜ SAT en altta), aynı skor grubu içinde günlük % değişime göre büyükten küçüğe.">#<span class="arrow"></span></th>
       <th class="left" data-key="ticker" data-type="text" data-tip="Hisse sembolü (ticker).">Hisse<span class="arrow"></span></th>
       {% if logged_in %}
-      <th class="left" data-key="ticker_flag" data-type="text" data-tip="Kendi işaretin (Güvenilir/Sorunlu) ve isteğe bağlı bir not - sadece sen görürsün. 'Sorunlu' işaretli bir hisse otomatik alım-satımda (Sanal Al-Sat) hariç tutulur.">İşaret<span class="arrow"></span></th>
+      <th class="left" data-key="ticker_flag" data-type="text" data-tip="Kendi işaretin (Güvenilir/Sorunlu) ve isteğe bağlı bir not - sadece sen görürsün. 'Sorunlu' işaretli bir hisse Sanal Al-Sat'ta hiçbir şekilde alınmaz (otomatik ya da elle) ve otomatik satılmaz.">İşaret<span class="arrow"></span></th>
       {% endif %}
       <th class="left" data-key="_index" data-type="index" data-tip="Endeks üyeliği. BIST: 30 = BIST30, 100 = BIST100 (BIST30, BIST100'ün alt kümesidir). ABD: DOW = Dow 30, NDX = Nasdaq-100, S&P = S&P 500 (bir hisse birden fazlasında olabilir).">Endeks<span class="arrow"></span></th>
       <th class="left" data-key="sector" data-type="text" data-tip="Hissenin kısa sektör kodu - BIST'te Yahoo Finance'in 'sector' alanından, ABD'de GICS sektöründen türetilir.">Sektör<span class="arrow"></span></th>
@@ -318,6 +318,8 @@ function renderTable() {
   const sorted = applySort(filtered);
   renderRows(paginate(sorted));
   updateHeaderIndicators();
+  // Isaret degisince (Sorunlu) yan paneldeki alim butonu da guncellensin.
+  if (typeof updatePaperPositionButton === 'function') updatePaperPositionButton();
 
   const countText = (searchQuery || indexFilter !== 'ALL')
     ? `${filtered.length}/${latestRows.length} hisse (filtrelendi)`

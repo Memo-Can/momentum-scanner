@@ -1231,6 +1231,8 @@ def api_paper_manual_buy():
         return jsonify({"error": "ticker gerekli"}), 400
 
     market = _resolve_paper_market()  # BIST (TL) ya da USD ($, ABD taramasi)
+    if paper_trading.is_ticker_blocked(ticker, market):
+        return jsonify({"error": f"{ticker} 'Sorunlu' olarak işaretli - alım yapılamaz. Önce işareti kaldır."}), 400
     state, lock = _scan_state("US" if market == "USD" else "BIST")
     with lock:
         row_by_ticker = {r["ticker"]: r for r in state["rows"]}

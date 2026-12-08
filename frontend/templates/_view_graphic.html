@@ -63,7 +63,7 @@
     <button class="paper-action-btn" id="ticker-flag-save" type="button">Kaydet</button>
     <span id="ticker-flag-msg"></span>
   </div>
-  <div class="sub">Not: "Sorunlu" işaretli bir hisse Sanal Al-Sat'ta otomatik alımdan hariç tutulur (elinle yine alabilirsin) - bu işaret/not sadece sana görünür.</div>
+  <div class="sub">Not: "Sorunlu" işaretli bir hisse Sanal Al-Sat'ta hiçbir şekilde alınmaz (otomatik ya da elle) ve elindeki pozisyonu otomatik satılmaz (elle satabilirsin) - bu işaret/not sadece sana görünür.</div>
 </div>
 {% endif %}
 
@@ -178,10 +178,14 @@ function updatePaperPositionButton() {
   const btn = document.getElementById('paper-add-position');
   if (!btn || !selectedTicker) return;
   const isOpen = paperOpenTickers[paperMarketFor(scanMarket)].has(selectedTicker);
-  btn.textContent = isOpen ? 'Pozisyon Açık' : 'Açık Pozisyon Olarak Ekle';
-  btn.disabled = isOpen;
+  // "Sorunlu" isaretli hisse hic alinamaz (2026-12-08) - backend de reddeder,
+  // buton sadece bunu bastan gostersin diye. latestRows _view_stocks.html'de.
+  const row = (typeof latestRows !== 'undefined') ? latestRows.find(r => r.ticker === selectedTicker) : null;
+  const blocked = !!row && row.ticker_flag === 'SIKINTILI';
+  btn.textContent = isOpen ? 'Pozisyon Açık' : (blocked ? 'Sorunlu - Alınamaz' : 'Açık Pozisyon Olarak Ekle');
+  btn.disabled = isOpen || blocked;
   const ticker = selectedTicker;
-  btn.onclick = isOpen ? null : () => addPaperPositionFromChart(ticker);
+  btn.onclick = (isOpen || blocked) ? null : () => addPaperPositionFromChart(ticker);
 }
 
 function ensureChart() {
