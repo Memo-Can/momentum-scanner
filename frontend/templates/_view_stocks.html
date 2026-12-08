@@ -337,8 +337,15 @@ function renderTable() {
 const indexFilterSelect = document.getElementById('index-filter-select');
 function renderIndexFilterOptions() {
   if (!indexFilterSelect) return;
-  indexFilterSelect.innerHTML = INDEX_FILTER_OPTIONS[scanMarket]
-    .map(([v, label]) => `<option value="${v}">${escapeHtml(label)}</option>`).join('');
+  // ⚠️ Bu fonksiyon sayfa yuklenirken (top-level) cagriliyor - index.html'in
+  // ortak script'indeki yardimcilar (escapeHtml vb.) o an HENUZ tanimli DEGIL
+  // (2026-12-08'de canlida tabloyu tamamen bozan hata). Bu yuzden DOM ile kurulur.
+  indexFilterSelect.replaceChildren(...INDEX_FILTER_OPTIONS[scanMarket].map(([v, label]) => {
+    const opt = document.createElement('option');
+    opt.value = v;
+    opt.textContent = label;
+    return opt;
+  }));
   indexFilterSelect.value = indexFilter;
 }
 if (indexFilterSelect) {
