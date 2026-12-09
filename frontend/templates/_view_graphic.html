@@ -747,7 +747,8 @@ async function fetchChartSeries(ticker, range) {
 function applyChartSeries(candles, indData) {
   indicatorData = indData;
   if (!Array.isArray(candles) || candles.length === 0) {
-    setChartStatus('error', 'Bu hisse için grafik verisi bulunamadı.');
+    // Yahoo kisitlamasinda backend aciklayici bir mesaj doner (503) - varsa o gosterilir.
+    setChartStatus('error', (candles && candles.error) ? escapeHtml(candles.error) : 'Bu hisse için grafik verisi bulunamadı.');
     candleTimeMap = new Map();
   } else {
     candleSeries.setData(candles);

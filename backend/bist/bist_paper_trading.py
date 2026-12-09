@@ -32,6 +32,7 @@ import yfinance as yf
 
 import bist_indicators as indicators
 import bist_market_data as market_data
+import bist_yahoo as yahoo
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import notification  # noqa: E402
@@ -866,6 +867,9 @@ def get_paper_benchmark_return(since_timestamp):
     cached = _paper_benchmark_cache.get("data")
     if cached and cached[1] == since_date and time.time() - cached[0] < scanner.BIST_REFRESH_SECONDS - 5:
         return cached[2]
+    stale = cached[2] if cached and cached[1] == since_date else None
+    if yahoo.paused():
+        return stale
     pct = None
     try:
         tk = yf.Ticker(market_data.BENCHMARK_TICKER)
@@ -876,7 +880,9 @@ def get_paper_benchmark_return(since_timestamp):
             pct = indicators.pct_change(current_price, start_price)
             if pct != pct:  # NaN - pct_change gecersiz girdide NaN dondurur, JSON'da temsil edilemez
                 pct = None
-    except Exception:
+    except Exception as e:
+        if yahoo.note_error(e):
+            return stale
         pct = None
     _paper_benchmark_cache["data"] = (time.time(), since_date, pct)
     return pct

@@ -25,6 +25,7 @@ import yfinance as yf
 
 import bist_indicators as indicators
 import bist_scanner as scanner
+import bist_yahoo as yahoo
 
 MAX_RETRIES = 2
 TOP300_SIZE = 300  # BIST 300 sekmesi: gunluk % degisime gore ilk N (dinamik, endeks degil)
@@ -142,6 +143,8 @@ def get_benchmark_daily_pct():
     cached = _benchmark_cache.get("pct")
     if cached and time.time() - cached[0] < scanner.BIST_REFRESH_SECONDS - 5:
         return cached[1]
+    if yahoo.paused():
+        return cached[1] if cached else None
     pct = None
     try:
         tk = yf.Ticker(BENCHMARK_TICKER)
@@ -151,7 +154,10 @@ def get_benchmark_daily_pct():
             hist = tk.history(period="5d", interval="1d", auto_adjust=False)
             if len(hist) >= 2:
                 pct = indicators.pct_change(float(hist["Close"].iloc[-1]), float(hist["Close"].iloc[-2]))
-    except Exception:
+    except Exception as e:
+        if yahoo.note_error(e):
+            # Kisitlamada son bilinen deger korunur, onbellek guncellenmez.
+            return cached[1] if cached else None
         pct = None
     _benchmark_cache["pct"] = (time.time(), pct)
     return pct
@@ -161,6 +167,8 @@ def _quote_price_and_pct(ticker: str):
     """Verilen Yahoo sembolu icin (guncel fiyat, gunluk % degisim) dondurur -
     fetch_row()'daki ayni fiyat/degisim okuma mantigi, tek bir hisse yerine
     herhangi bir enstruman (doviz/emtia/endeks/kripto) icin genellenmis hali."""
+    if yahoo.paused():
+        return None, None
     try:
         info = yf.Ticker(ticker).get_info()
         price = info.get("regularMarketPrice")
@@ -171,7 +179,8 @@ def _quote_price_and_pct(ticker: str):
             prev = info.get("regularMarketPreviousClose")
             pct = indicators.pct_change(price, prev) if prev else None
         return price, pct
-    except Exception:
+    except Exception as e:
+        yahoo.note_error(e)
         return None, None
 
 
@@ -236,6 +245,8 @@ def fetch_all_bist_tickers():
     query = build_bist_query()
     symbols = []
     offset = 0
+    if yahoo.paused():
+        return symbols
     try:
         while True:
             result = yf.screen(query, sortField="percentchange", sortAsc=False, size=SCREEN_PAGE_SIZE, offset=offset)
@@ -246,8 +257,8 @@ def fetch_all_bist_tickers():
             offset += len(quotes)
             if offset >= result.get("total", 0):
                 break
-    except Exception:
-        pass
+    except Exception as e:
+        yahoo.note_error(e)
     return symbols
 
 
@@ -266,6 +277,8 @@ def fetch_all_bist_quotes():
     query = build_bist_query()
     quotes_out = []
     offset = 0
+    if yahoo.paused():
+        return quotes_out
     try:
         while True:
             result = yf.screen(query, sortField="percentchange", sortAsc=False, size=SCREEN_PAGE_SIZE, offset=offset)
@@ -284,8 +297,8 @@ def fetch_all_bist_quotes():
             offset += len(quotes)
             if offset >= result.get("total", 0):
                 break
-    except Exception:
-        pass
+    except Exception as e:
+        yahoo.note_error(e)
     return quotes_out
 
 
@@ -299,6 +312,8 @@ def fetch_top_gainers(n: int):
     query = build_bist_query()
     symbols = []
     offset = 0
+    if yahoo.paused():
+        return symbols
     try:
         while len(symbols) < n:
             page_size = min(SCREEN_PAGE_SIZE, n - len(symbols))
@@ -310,12 +325,14 @@ def fetch_top_gainers(n: int):
             offset += len(quotes)
             if offset >= result.get("total", 0):
                 break
-    except Exception:
-        pass
+    except Exception as e:
+        yahoo.note_error(e)
     return symbols[:n]
 
 
 def fetch_row(ticker: str):
+    if yahoo.paused():
+        return None
     try:
         tk = yf.Ticker(ticker)
         # MACD(26,9) ve RSI/BB'nin saglikli yakinsamasi icin en az ~35 gunluk
@@ -328,6 +345,9 @@ def fetch_row(ticker: str):
         hist = tk.history(period="1y", interval="1d", auto_adjust=False)
         if hist.empty:
             return None
+        # Grafik (/api/history, /api/indicators) ayni veriyi bu onbellekten
+        # okur - havuzdaki hisselerde grafik acmak Yahoo'ya EK istek atmaz.
+        yahoo.store_history(ticker, hist, market_open=scanner.is_market_open())
 
         closes = hist["Close"]
         last_close = float(closes.iloc[-1])
@@ -451,7 +471,8 @@ def fetch_row(ticker: str):
             "day_range_pos": day_range_pos,
             "vol20": vol20,
         }
-    except Exception:
+    except Exception as e:
+        yahoo.note_error(e)
         return None
 
 
@@ -498,6 +519,10 @@ def fetch_with_retry(tickers, max_workers: int = 12, max_retries: int = MAX_RETR
         if not pending:
             break
         if attempt > 0:
+            # Rate-limit duraklatmasi basladiysa tekrar denemenin anlami yok
+            # (fetch_row zaten hemen None doner) - backoff beklemesi de atlanir.
+            if yahoo.paused():
+                break
             time.sleep(RETRY_BACKOFF_SECONDS)
         rows_by_ticker.update(fetch_all(pending, max_workers=max_workers, fetch_fn=fetch_fn))
         pending = [t for t in pending if t not in rows_by_ticker]

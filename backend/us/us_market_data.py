@@ -36,6 +36,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import bist_indicators as indicators  # noqa: E402
 import bist_market_data as market_data  # noqa: E402
 import bist_scanner as scanner  # noqa: E402
+import bist_yahoo as yahoo  # noqa: E402
 
 US_REFRESH_SECONDS = scanner._app_settings["US_REFRESH_SECONDS"]
 US_MARKET_TZ = ZoneInfo(scanner._app_settings["US_MARKET_TIMEZONE"])
@@ -357,6 +358,8 @@ def get_us_benchmark_daily_pct():
     cached = _us_benchmark_cache.get("pct")
     if cached and time.time() - cached[0] < US_REFRESH_SECONDS - 5:
         return cached[1]
+    if yahoo.paused():
+        return cached[1] if cached else None
     pct = None
     try:
         hist = yf.Ticker(US_BENCHMARK_TICKER).history(period="5d", interval="1d", auto_adjust=False)
@@ -364,7 +367,9 @@ def get_us_benchmark_daily_pct():
             pct = indicators.pct_change(float(hist["Close"].iloc[-1]), float(hist["Close"].iloc[-2]))
             if pct != pct:
                 pct = None
-    except Exception:
+    except Exception as e:
+        if yahoo.note_error(e):
+            return cached[1] if cached else None
         pct = None
     _us_benchmark_cache["pct"] = (time.time(), pct)
     return pct
@@ -376,10 +381,14 @@ def fetch_row_us(ticker: str):
     """bist_market_data.fetch_row()'un ABD karsiligi - AYNI alanlari
     (frontend tablo/grafik kodu iki piyasada da ayni calissin diye) TEK bir
     Yahoo istegiyle (1 yillik gunluk mum) uretir. Basarisizsa None."""
+    if yahoo.paused():
+        return None
     try:
         hist = yf.Ticker(ticker).history(period="1y", interval="1d", auto_adjust=False)
         if hist.empty or len(hist) < 2:
             return None
+        # Grafik bu onbellekten okur (bkz. bist_yahoo.py) - ek Yahoo istegi yok.
+        yahoo.store_history(ticker, hist, market_open=is_us_market_open())
         closes = hist["Close"]
         current_price = float(closes.iloc[-1])
         prev_close = float(closes.iloc[-2])
@@ -453,7 +462,8 @@ def fetch_row_us(ticker: str):
             "day_range_pos": day_range_pos,
             "vol20": vol20,
         }
-    except Exception:
+    except Exception as e:
+        yahoo.note_error(e)
         return None
 
 
@@ -478,6 +488,9 @@ def upcoming_earnings_dates(ticker: str):
     cached = _earnings_cache.get(ticker)
     if cached and cached[0] == today:
         return cached[1]
+    if yahoo.paused():
+        # Bugune ait kayit YAZILMAZ - duraklatma bitince tekrar denenir.
+        return cached[1] if cached else []
     dates = []
     try:
         cal = yf.Ticker(ticker).calendar or {}
@@ -486,7 +499,9 @@ def upcoming_earnings_dates(ticker: str):
                 d = d.date()
             if isinstance(d, date):
                 dates.append(d)
-    except Exception:
+    except Exception as e:
+        if yahoo.note_error(e):
+            return cached[1] if cached else []
         dates = []
     _earnings_cache[ticker] = (today, dates)
     return dates

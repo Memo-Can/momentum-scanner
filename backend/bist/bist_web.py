@@ -48,6 +48,7 @@ import bist_market_data as market_data  # noqa: E402
 import notification  # noqa: E402
 import bist_paper_trading as paper_trading  # noqa: E402
 import bist_scanner as scanner  # noqa: E402
+import bist_yahoo as yahoo  # noqa: E402
 import settings  # noqa: E402
 import yfinance as yf  # noqa: E402
 
@@ -311,6 +312,9 @@ def _run_scan():
     GONDERILMEZ (skoru olmayan bir satir uzerinde islem/log mantigi
     calistirmanin anlami yok, ayrica score_history'yi gereksiz buyutmemek
     icin bilincli bir ayrim)."""
+    # Yahoo rate-limit duraklatmasi (bkz. bist_yahoo.py) surerken tarama
+    # hic baslamaz - onceki tablo oldugu gibi kalir.
+    yahoo.ensure_allowed()
     scan_started_at = time.time()
     bist30_symbols = {t.removesuffix(".IS") for t in market_data.BIST30_TICKERS}
     bist100_symbols = {t.removesuffix(".IS") for t in market_data.BIST100_TICKERS}
@@ -330,6 +334,15 @@ def _run_scan():
 
     rows_by_ticker, _still_missing = market_data.fetch_with_retry(all_tickers) if all_tickers else ({}, [])
     missing_count = max(0, len(all_tickers) - len(rows_by_ticker))
+    # Tarama sirasinda 429 geldiyse sonuc yarim kalmistir - elde onceki tam
+    # tablo varsa o korunur (yarim tablo gosterilmez, skor gecmisi/sanal
+    # al-sat yarim veriyle calismaz). Hic tablo yoksa (servis yeni basladi)
+    # yarim da olsa elde ne varsa gosterilir.
+    if yahoo.paused():
+        with _state_lock:
+            has_previous = bool(_state["rows"])
+        if has_previous or not rows_by_ticker:
+            raise yahoo.YahooPaused("tarama sirasinda Yahoo rate-limit - onceki tablo korunuyor")
 
     def _sort_key(row):
         daily = row["daily"]
@@ -485,6 +498,9 @@ def _scan_loop():
                 _scan_once()
             _scan_failure_count = 0
             _scan_health_alert_sent = False
+        except yahoo.YahooPaused as e:
+            # Kendi kendine biten bir durum - saglik uyarisi sayacina girmez.
+            print("BIST taramasi atlandi:", e)
         except Exception as e:
             print("Tarama hatasi:", e)
             _scan_failure_count += 1
@@ -529,6 +545,9 @@ def _ensure_scanned_once():
 
 
 def _market_scan_once():
+    # Duraklatma surerken serit son degerleriyle kalir (bos degerlerle ezilmez).
+    if yahoo.paused():
+        return
     market_indicators = market_data.fetch_market_indicators()
     with _market_lock:
         _market_state["indicators"] = market_indicators
@@ -665,10 +684,15 @@ def api_admin_logs():
 @app.route("/api/rows")
 def api_rows():
     market = _resolve_scan_market()
-    if market == "US":
-        us_web.ensure_us_scanned_once(_scan_lock)
-    else:
-        _ensure_scanned_once()
+    try:
+        if market == "US":
+            us_web.ensure_us_scanned_once(_scan_lock)
+        else:
+            _ensure_scanned_once()
+    except yahoo.YahooPaused:
+        # Hic taranmamis + Yahoo kisitli: elde ne varsa (bos olabilir) doner,
+        # updated_at None kaldigi icin duraklatma bitince sonraki istek tarar.
+        pass
     state, lock = _scan_state(market)
     with lock:
         state_copy = dict(state)
@@ -731,10 +755,16 @@ def api_market_indicators():
 # (Promise.all) istedigi icin per-ticker kilit de var: ilk istek Yahoo'ya
 # gider, es zamanli ikinci istek kilidi bekleyip onbellekten okur - ikisi de
 # ayri ayri Yahoo'ya gitmesin diye.
-_raw_history_cache = {}  # ticker -> (fetched_at, DataFrame)
+#
+# 2026-12-09: onbellek bist_yahoo.history_cache'e tasindi - tarama da her
+# hisse icin cektigi mumu oraya yaziyor, bu yuzden havuzdaki hisselerde
+# grafik acmak Yahoo'ya hic istek atmaz. TTL 2 tarama araligi: tarama her
+# BIST_REFRESH_SECONDS + tarama suresi (1-2 dk) bir tazeledigi icin, normal
+# TTL'le taramanin yazdigi veri bir sonraki tarama bitmeden bayatlardi.
+_raw_history_cache = yahoo.history_cache  # Yahoo sembolu -> (fetched_at, DataFrame, closed_at_fetch)
 _raw_history_locks = {}
 _raw_history_locks_guard = threading.Lock()
-RAW_HISTORY_CACHE_TTL = scanner.BIST_REFRESH_SECONDS - 5
+RAW_HISTORY_CACHE_TTL = 2 * scanner.BIST_REFRESH_SECONDS
 
 # Piyasa kapaliyken onbellek (2026-12-09): gece 06:43'te HLT grafigi acilinca
 # Yahoo "Too Many Requests" dondu - tarama donguleri o saatte zaten istek
@@ -773,6 +803,9 @@ def _raw_history_fresh(cached, market: str) -> bool:
     return closed_at_fetch and not _market_opened_between(market, fetched_at, now)
 
 
+_YAHOO_PAUSED_MESSAGE = "Yahoo geçici olarak istekleri kısıtladı, birkaç dakika sonra tekrar deneyin."
+
+
 def _get_raw_history(ticker: str, market: str = "BIST"):
     # ABD hisseleri Yahoo'da soneksiz (AAPL), BIST'te ".IS" - onbellek anahtari
     # da Yahoo sembolu (iki piyasanin ayni kodu ayni girdiyi paylasmasin).
@@ -789,10 +822,17 @@ def _get_raw_history(ticker: str, market: str = "BIST"):
         cached = _raw_history_cache.get(ticker)
         if cached and _raw_history_fresh(cached, market):
             return cached[1]
+        # Rate-limit duraklatmasi surerken Yahoo'ya gidilmez: eski veri varsa
+        # o, yoksa YahooPaused (endpoint 503 + aciklayici mesaj doner).
+        if yahoo.paused():
+            if cached:
+                return cached[1]
+            yahoo.ensure_allowed()
         fetched_at = time.time()
         try:
             hist = yf.Ticker(yahoo_ticker).history(period="1y", interval="1d", auto_adjust=False)
         except Exception as e:
+            yahoo.note_error(e)
             # Yahoo hata verirse (rate-limit vb.) elde eski veri varsa 502
             # yerine o gosterilir - onbellek GUNCELLENMEZ, sonraki istek
             # tekrar dener.
@@ -804,8 +844,10 @@ def _get_raw_history(ticker: str, market: str = "BIST"):
             return cached[1]
         # Bos sonuc (yfinance bazen hata yerine bos DataFrame dondurur) uzun
         # sureli onbellege ALINMAZ - normal TTL ile tekrar denenir.
-        closed_at_fetch = not hist.empty and not _is_market_open_at(market, fetched_at)
-        _raw_history_cache[ticker] = (fetched_at, hist, closed_at_fetch)
+        if hist.empty:
+            _raw_history_cache[ticker] = (fetched_at, hist, False)
+        else:
+            yahoo.store_history(ticker, hist, market_open=_is_market_open_at(market, fetched_at))
         return hist
 
 
@@ -853,6 +895,8 @@ def api_history(ticker: str):
 
     try:
         hist = _get_raw_history(ticker, market)
+    except yahoo.YahooPaused:
+        return jsonify({"error": _YAHOO_PAUSED_MESSAGE}), 503
     except Exception as e:
         # Ham exception metni (Yahoo/yfinance ic detaylari) istemciye
         # sizdirilmiyor - sadece sunucu logunda tutulur (2026-11-02, guvenlik
@@ -953,6 +997,8 @@ def api_indicators(ticker: str):
 
     try:
         hist = _get_raw_history(ticker, market)
+    except yahoo.YahooPaused:
+        return jsonify({"error": _YAHOO_PAUSED_MESSAGE}), 503
     except Exception as e:
         print(f"api_indicators({ticker}) hatasi:", e)
         return jsonify({"error": "veri alınamadı"}), 502

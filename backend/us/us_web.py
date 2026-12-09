@@ -19,6 +19,7 @@ import us_market_data as us  # bist/ dizinini sys.path'e o ekler
 import bist_indicators as indicators  # noqa: E402
 import bist_paper_trading as paper_trading  # noqa: E402
 import bist_scanner as scanner  # noqa: E402
+import bist_yahoo as yahoo  # noqa: E402
 import notification  # noqa: E402
 
 us_state_lock = threading.Lock()
@@ -56,10 +57,19 @@ def run_us_scan():
     tablolara "US:" onekiyle yazilir; Telegram SKOR sinyali bildirimi ABD
     icin GONDERILMEZ (sadece signal_log). Ardindan USD sanal hesabin dongusu
     (cikis kurallari + auto_enabled ise otomatik alim) calisir."""
+    # Yahoo rate-limit duraklatmasi (bkz. bist_yahoo.py) - BIST'in
+    # _run_scan()'iyle ayni kurallar: duraklatmada tarama baslamaz; tarama
+    # ortasinda 429 gelirse onceki tam tablo korunur.
+    yahoo.ensure_allowed()
     started = time.time()
     open_tickers = [p["ticker"] for p in paper_trading.get_paper_positions("USD")]
     tickers = list(dict.fromkeys(us.US_TICKERS + open_tickers))
     rows_by_ticker, _missing = us.fetch_us_rows(tickers)
+    if yahoo.paused():
+        with us_state_lock:
+            has_previous = bool(us_state["rows"])
+        if has_previous or not rows_by_ticker:
+            raise yahoo.YahooPaused("ABD taramasi sirasinda Yahoo rate-limit - onceki tablo korunuyor")
     rows = sorted(rows_by_ticker.values(), key=_sort_key)
 
     flags = scanner.get_all_ticker_flags()
@@ -99,6 +109,8 @@ def _us_scan_loop(scan_lock):
                     run_us_scan()
             failures = 0
             alert_sent = False
+        except yahoo.YahooPaused as e:
+            print("ABD taramasi atlandi:", e)
         except Exception as e:
             print("ABD tarama hatasi:", e)
             failures += 1
