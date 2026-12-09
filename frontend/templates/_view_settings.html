@@ -1,53 +1,63 @@
 <div id="view-settings" class="modal-panel" hidden>
     <h3>Ayarlar</h3>
-    <div class="sub">Sanal Al-Sat'ın otomatik alım/satım kararlarını ve Telegram sinyal bildirimlerini buradan kontrol edebilirsin.</div>
+    <div class="sub">Otomatik alım/satım kararlarını ve Telegram mesajlarını buradan ayrı ayrı kontrol edebilirsin. Tek "Kriterleri Kaydet" butonu iki bölümü birlikte kaydeder.</div>
     <div id="criteria-edit">
-      <div class="criteria-group">
-        <span class="criteria-label">Otomatik Alım Kriteri:</span>
-        <label><input type="checkbox" class="criteria-buy" value="AL"> AL</label>
-        <label><input type="checkbox" class="criteria-buy" value="GUCLU_AL"> GÜÇLÜ AL</label>
-        <label><input type="checkbox" class="criteria-buy" value="MUTLAK_AL"> MUTLAK AL</label>
+      <div class="settings-section">
+        <h4>Otomatik Alım / Satım</h4>
+        <div class="criteria-group">
+          <span class="criteria-label">BIST Otomatik Alım (TL):</span>
+          <label title="Kapalıyken yeni otomatik alım yapılmaz; açık pozisyonların stop/hedef/sinyal satışları yine çalışır."><input type="checkbox" id="criteria-bist-auto"> Açık</label>
+        </div>
+        <div class="criteria-group">
+          <span class="criteria-label">Otomatik Alım Kriteri:</span>
+          <label><input type="checkbox" class="criteria-buy" value="AL"> AL</label>
+          <label><input type="checkbox" class="criteria-buy" value="GUCLU_AL"> GÜÇLÜ AL</label>
+          <label><input type="checkbox" class="criteria-buy" value="MUTLAK_AL"> MUTLAK AL</label>
+        </div>
+        <div class="criteria-group">
+          <span class="criteria-label">Otomatik Satış Kriteri:</span>
+          <label title="Skor, GÜÇLÜ AL/AL gibi bir alım bölgesinden NÖTR'e dönerse de satar."><input type="checkbox" class="criteria-sell" value="NOTR"> NÖTR</label>
+          <label><input type="checkbox" class="criteria-sell" value="SAT"> SAT</label>
+          <label><input type="checkbox" class="criteria-sell" value="GUCLU_SAT"> GÜÇLÜ SAT</label>
+          <label><input type="checkbox" class="criteria-sell" value="MUTLAK_SAT"> MUTLAK SAT</label>
+          <label title="Fiyat, giriş anındaki stop-loss seviyesinin altına düşerse satar."><input type="checkbox" class="criteria-sell" value="STOP"> Stop</label>
+          <label title="Fiyat, giriş anındaki hedef seviyesinin üstüne çıkarsa satar."><input type="checkbox" class="criteria-sell" value="TARGET"> Hedef</label>
+        </div>
+        <div class="criteria-group">
+          <span class="criteria-label">BIST Endeks Kapsamı:</span>
+          <label><input type="radio" name="index-scope-radio" class="criteria-index-scope" value="BIST30"> BIST 30</label>
+          <label><input type="radio" name="index-scope-radio" class="criteria-index-scope" value="BIST100"> BIST 100</label>
+          <label><input type="radio" name="index-scope-radio" class="criteria-index-scope" value="ALL"> Hepsi</label>
+        </div>
+        <div class="sub">Not: BIST Endeks Kapsamı otomatik YENİ alımı ve Telegram sinyal mesajlarını AYNI anda filtreler. Zaten açık bir pozisyonun satışını etkilemez.</div>
+        <div class="criteria-group">
+          <span class="criteria-label">ABD Otomatik Alım (USD):</span>
+          <label><input type="checkbox" id="criteria-us-auto"> Açık</label>
+        </div>
+        <div class="criteria-group">
+          <span class="criteria-label">ABD Endeks Kapsamı:</span>
+          <label><input type="radio" name="us-index-scope-radio" class="criteria-us-index-scope" value="DOW30"> Dow 30</label>
+          <label><input type="radio" name="us-index-scope-radio" class="criteria-us-index-scope" value="NDX100"> Nasdaq-100</label>
+          <label><input type="radio" name="us-index-scope-radio" class="criteria-us-index-scope" value="SP500"> S&amp;P 500</label>
+          <label><input type="radio" name="us-index-scope-radio" class="criteria-us-index-scope" value="ALL"> Hepsi</label>
+        </div>
+        <div class="sub">Not: ABD için alım/satış kriterleri BIST ile ortaktır; bilançoya 2 gün kala otomatik alım yapılmaz. Backtest'te (1 yıl, 518 hisse) sinyal girişleri rastgele girişlerden daha iyi sonuç vermediği için ABD otomatik alımı varsayılan olarak KAPALI.</div>
       </div>
-      <div class="criteria-group">
-        <span class="criteria-label">Otomatik Satış Kriteri:</span>
-        <label title="Skor, GÜÇLÜ AL/AL gibi bir alım bölgesinden NÖTR'e dönerse de satar."><input type="checkbox" class="criteria-sell" value="NOTR"> NÖTR</label>
-        <label><input type="checkbox" class="criteria-sell" value="SAT"> SAT</label>
-        <label><input type="checkbox" class="criteria-sell" value="GUCLU_SAT"> GÜÇLÜ SAT</label>
-        <label><input type="checkbox" class="criteria-sell" value="MUTLAK_SAT"> MUTLAK SAT</label>
-        <label title="Fiyat, giriş anındaki stop-loss seviyesinin altına düşerse satar."><input type="checkbox" class="criteria-sell" value="STOP"> Stop</label>
-        <label title="Fiyat, giriş anındaki hedef seviyesinin üstüne çıkarsa satar."><input type="checkbox" class="criteria-sell" value="TARGET"> Hedef</label>
+      <div class="settings-section">
+        <h4>Telegram Mesajları</h4>
+        <div class="criteria-group">
+          <span class="criteria-label">Sinyal Bildirimi Kriteri:</span>
+          <label><input type="checkbox" class="criteria-notify" value="GUCLU_AL"> GÜÇLÜ AL</label>
+          <label><input type="checkbox" class="criteria-notify" value="MUTLAK_AL"> MUTLAK AL</label>
+          <label><input type="checkbox" class="criteria-notify" value="GUCLU_SAT"> GÜÇLÜ SAT</label>
+          <label><input type="checkbox" class="criteria-notify" value="MUTLAK_SAT"> MUTLAK SAT</label>
+        </div>
+        <div class="criteria-group">
+          <span class="criteria-label">Saatlik K/Z Raporu:</span>
+          <label title="Piyasa açıkken saat başı açık pozisyonların K/Z özetini Telegram'a gönderir."><input type="checkbox" id="criteria-hourly-report"> Gönder</label>
+        </div>
+        <div class="sub">Not: Sinyal bildirimi kriteri otomatik alım/satımdan BAĞIMSIZDIR, sadece hangi skor geçişlerinde (🟢/🔴) mesaj geleceğini belirler. Yukarıdaki BIST Endeks Kapsamı bu mesajlara da uygulanır. ABD için sinyal mesajı gönderilmez.</div>
       </div>
-      <div class="criteria-group">
-        <span class="criteria-label">Telegram Sinyal Bildirimi Kriteri:</span>
-        <label><input type="checkbox" class="criteria-notify" value="GUCLU_AL"> GÜÇLÜ AL</label>
-        <label><input type="checkbox" class="criteria-notify" value="MUTLAK_AL"> MUTLAK AL</label>
-        <label><input type="checkbox" class="criteria-notify" value="GUCLU_SAT"> GÜÇLÜ SAT</label>
-        <label><input type="checkbox" class="criteria-notify" value="MUTLAK_SAT"> MUTLAK SAT</label>
-      </div>
-      <div class="sub">Not: Telegram Sinyal Bildirimi Kriteri, yukarıdaki alım/satış kriterlerinden BAĞIMSIZ - sadece hangi skor geçişlerinde genel Telegram sinyal mesajı (🟢/🔴) gelsin onu belirler, otomatik alım/satımı etkilemez.</div>
-      <div class="criteria-group">
-        <span class="criteria-label">Endeks Kapsamı:</span>
-        <label><input type="radio" name="index-scope-radio" class="criteria-index-scope" value="BIST30"> BIST 30</label>
-        <label><input type="radio" name="index-scope-radio" class="criteria-index-scope" value="BIST100"> BIST 100</label>
-        <label><input type="radio" name="index-scope-radio" class="criteria-index-scope" value="ALL"> Hepsi</label>
-      </div>
-      <div class="sub">Not: Endeks Kapsamı, Telegram sinyal bildirimi İLE otomatik YENİ alımı AYNI anda etkiler (yukarıdaki kriterlerle birlikte çalışır - ikisi de seçili endeks dışındaki hisseler için devre dışı kalır). Zaten açık bir pozisyonun satışını ETKİLEMEZ.</div>
-      <div class="criteria-group">
-        <span class="criteria-label">Saatlik Telegram Raporu:</span>
-        <label title="Piyasa açıkken saat başı açık pozisyonların K/Z özetini Telegram'a gönderir."><input type="checkbox" id="criteria-hourly-report"> Gönder</label>
-      </div>
-      <div class="criteria-group">
-        <span class="criteria-label">ABD Otomatik Alım (USD):</span>
-        <label><input type="checkbox" id="criteria-us-auto"> Açık</label>
-      </div>
-      <div class="criteria-group">
-        <span class="criteria-label">ABD Endeks Kapsamı:</span>
-        <label><input type="radio" name="us-index-scope-radio" class="criteria-us-index-scope" value="DOW30"> Dow 30</label>
-        <label><input type="radio" name="us-index-scope-radio" class="criteria-us-index-scope" value="NDX100"> Nasdaq-100</label>
-        <label><input type="radio" name="us-index-scope-radio" class="criteria-us-index-scope" value="SP500"> S&amp;P 500</label>
-        <label><input type="radio" name="us-index-scope-radio" class="criteria-us-index-scope" value="ALL"> Hepsi</label>
-      </div>
-      <div class="sub">Not: ABD için yukarıdaki alım/satış kriterleri ortaktır; ABD'ye özel stop/hedef ve filtreler ayrı bir backtest'le belirlendi, ayrıca bilançoya 2 gün kala otomatik alım yapılmaz. Bu backtest'te (1 yıl, 518 hisse) sinyal girişleri rastgele girişlerden daha iyi sonuç vermedi, bu yüzden ABD otomatik alımı varsayılan olarak KAPALI. ABD için Telegram sinyal bildirimi gönderilmez.</div>
       <div class="criteria-group">
         <button class="paper-action-btn" id="criteria-save" type="button">Kriterleri Kaydet</button>
         <span id="criteria-msg"></span>
@@ -104,6 +114,9 @@ function renderCriteria(c) {
   const hourlyReportOn = c.hourly_report !== false;
   const hourlyCb = document.getElementById('criteria-hourly-report');
   if (hourlyCb) hourlyCb.checked = hourlyReportOn;
+  const bistAutoOn = c.bist_auto_enabled !== false;
+  const bistAutoCb = document.getElementById('criteria-bist-auto');
+  if (bistAutoCb) bistAutoCb.checked = bistAutoOn;
   const usAutoOn = c.us_auto_enabled === true;
   const usAutoCb = document.getElementById('criteria-us-auto');
   if (usAutoCb) usAutoCb.checked = usAutoOn;
@@ -113,7 +126,12 @@ function renderCriteria(c) {
   const usScopeText = US_INDEX_SCOPE_LABELS[c.us_index_scope] || US_INDEX_SCOPE_LABELS.ALL;
   const currentEl = document.getElementById('criteria-current');
   if (currentEl) {
-    currentEl.textContent = `Şu an aktif — Alım: ${buyText} | Satış: ${sellText} | Telegram Bildirimi: ${notifyText} | Endeks Kapsamı: ${indexScopeText} | Saatlik Rapor: ${hourlyReportOn ? 'Açık' : 'Kapalı'} | ABD Otomatik Alım: ${usAutoOn ? 'Açık' : 'Kapalı'} (${usScopeText})`;
+    currentEl.innerHTML = '';
+    const autoLine = document.createElement('div');
+    autoLine.textContent = `Otomatik Alım/Satım — BIST Otomatik Alım: ${bistAutoOn ? 'Açık' : 'Kapalı'} | Alım: ${buyText} | Satış: ${sellText} | BIST Kapsamı: ${indexScopeText} | ABD Otomatik Alım: ${usAutoOn ? 'Açık' : 'Kapalı'} (${usScopeText})`;
+    const tgLine = document.createElement('div');
+    tgLine.textContent = `Telegram — Sinyal: ${notifyText} | Saatlik Rapor: ${hourlyReportOn ? 'Açık' : 'Kapalı'}`;
+    currentEl.append(autoLine, tgLine);
   }
 }
 
@@ -140,7 +158,7 @@ function openSettingsPanel() {
 }
 
 if (LOGGED_IN) {
-  document.querySelectorAll('.criteria-buy, .criteria-sell, .criteria-notify, .criteria-index-scope, #criteria-hourly-report, #criteria-us-auto, .criteria-us-index-scope').forEach(cb => {
+  document.querySelectorAll('.criteria-buy, .criteria-sell, .criteria-notify, .criteria-index-scope, #criteria-hourly-report, #criteria-bist-auto, #criteria-us-auto, .criteria-us-index-scope').forEach(cb => {
     cb.addEventListener('change', () => { criteriaDirty = true; });
   });
 
@@ -152,6 +170,7 @@ if (LOGGED_IN) {
     const indexScopeChecked = document.querySelector('.criteria-index-scope:checked');
     const index_scope = indexScopeChecked ? indexScopeChecked.value : 'ALL';
     const hourly_report = document.getElementById('criteria-hourly-report').checked;
+    const bist_auto_enabled = document.getElementById('criteria-bist-auto').checked;
     const us_auto_enabled = document.getElementById('criteria-us-auto').checked;
     const usScopeChecked = document.querySelector('.criteria-us-index-scope:checked');
     const us_index_scope = usScopeChecked ? usScopeChecked.value : 'ALL';
@@ -159,7 +178,7 @@ if (LOGGED_IN) {
       const res = await fetch('/api/settings/criteria', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ buy, sell, notify, index_scope, hourly_report, us_auto_enabled, us_index_scope }),
+        body: JSON.stringify({ buy, sell, notify, index_scope, hourly_report, bist_auto_enabled, us_auto_enabled, us_index_scope }),
       });
       if (!res.ok) { msg.textContent = 'Güncellenemedi.'; return; }
       criteriaDirty = false;

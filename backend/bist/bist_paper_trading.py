@@ -146,8 +146,8 @@ def run_paper_trading_cycle(rows, market: str = "BIST", key_prefix: str = "",
     GECEN adaylar icin cagrilir, cunku Yahoo'ya istek atabilir) gecirir.
     Alim/satim kriterleri (buy/sell_criteria) iki piyasada ORTAK
     (paper_account'tan); nakit/slot/endeks kapsami piyasanin kendi hesap
-    tablosundan. USD'de otomatik ALIM ayrica auto_enabled ile acilir
-    (varsayilan kapali) - kapaliyken cikis kurallari (stop/hedef/sinyal) ve
+    tablosundan. Otomatik ALIM her piyasada auto_enabled ile acilir
+    (BIST varsayilan acik, USD kapali) - kapaliyken cikis kurallari (stop/hedef/sinyal) ve
     equity kaydi yine calisir."""
     now = datetime.now()
     now_str = now.strftime("%Y-%m-%d %H:%M:%S")
@@ -165,9 +165,8 @@ def run_paper_trading_cycle(rows, market: str = "BIST", key_prefix: str = "",
             criteria_row = conn.execute(
                 "SELECT buy_criteria, sell_criteria FROM paper_account WHERE id = 1"
             ).fetchone()
-            auto_col = "1 AS auto_enabled" if market == "BIST" else "auto_enabled"
             account_row = conn.execute(
-                f"SELECT cash, max_positions, index_scope, {auto_col} FROM {account_table} WHERE id = 1"
+                f"SELECT cash, max_positions, index_scope, auto_enabled FROM {account_table} WHERE id = 1"
             ).fetchone()
             cash = account_row["cash"]
             max_positions = account_row["max_positions"]
@@ -177,7 +176,7 @@ def run_paper_trading_cycle(rows, market: str = "BIST", key_prefix: str = "",
             buy_zone = set(criteria_row["buy_criteria"].split(",")) if criteria_row["buy_criteria"] else set()
             sell_zone = set(criteria_row["sell_criteria"].split(",")) if criteria_row["sell_criteria"] else set()
             if not account_row["auto_enabled"]:
-                buy_zone = set()  # USD otomatik alim kapali - sadece cikis kurallari calisir
+                buy_zone = set()  # bu piyasada otomatik alim kapali (Ayarlar) - sadece cikis kurallari calisir
             # Endeks kapsami (BIST30/BIST100/ALL, 2026-11-18'de eklendi, bkz.
             # CLAUDE.md "Endeks kapsami") - SADECE asagidaki candidate
             # dongusunde (YENI alim adayligi) kullanilir, mevcut acik

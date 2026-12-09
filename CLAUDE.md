@@ -1041,6 +1041,11 @@ Kullanıcı isteği: "işaret tarafında sorunlu olarak işaretlendiyse hisseler
 - Yan paneldeki buton işaretliyse "Sorunlu - Alınamaz" olarak devre dışı (`updatePaperPositionButton()` `latestRows`'tan bakar; `renderTable()` her çizimde butonu tazeler, işaret değişince hemen yansır). İşaret paneli ve tablo tooltip metinleri güncellendi.
 - **Değişmeyen:** "Sorunlu" hissede açık bir pozisyon varsa otomatik SATIŞ yine durur (2026-11-10 kuralı), kullanıcı elle "Sat" ile kapatabilir.
 
+## Ayarlar iki bölüme ayrıldı + BIST otomatik alım anahtarı (2026-12-09)
+
+- Ayarlar popup'ı (`_view_settings.html`) iki çerçeveli bölüm: **Otomatik Alım / Satım** (BIST/ABD otomatik alım anahtarları, alım/satış kriterleri, BIST/ABD endeks kapsamı) ve **Telegram Mesajları** (sinyal bildirimi kriteri, saatlik K/Z raporu). BIST Endeks Kapsamı ilk bölümde ama Telegram sinyal mesajlarını da filtrelemeye devam ediyor (notta yazıyor). Tek "Kriterleri Kaydet" butonu ikisini birlikte kaydeder.
+- **`paper_account.auto_enabled`** (varsayılan 1 = eski davranış). `run_paper_trading_cycle()` artık iki piyasada da hesabın kendi `auto_enabled` sütununa bakıyor; kapalıyken yeni otomatik alım yok, açık pozisyonların çıkış kuralları ve equity kaydı yine çalışır. `settings.set_bist_auto_enabled()`, `get_paper_criteria()` → `bist_auto_enabled`, `POST /api/settings/criteria` → opsiyonel `bist_auto_enabled` (bool değilse 400).
+
 ## Bilinen tuzaklar / dersler (tekrar düşmemek için)
 
 - **Yahoo rate-limit:** Tam piyasa (~628 hisse × 3 istek/hisse) taraması art arda/sık yapılınca `YFRateLimitError` ve "Invalid Crumb" hatalarına yol açıyor. Hem yerel sandbox hem VPS bunu yaşadı. Büyük hacimli canlı test yapmadan önce düşün; gerçekten gerekliyse VPS'in kendi (genelde daha "temiz") IP'sinden doğal 5 dakikalık döngülerle gözlemle, art arda patlamalar yapma.

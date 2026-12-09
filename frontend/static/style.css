@@ -297,6 +297,10 @@
   .criteria-label { color: var(--muted); min-width: 150px; }
   .criteria-group label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
   .criteria-group input[type="checkbox"] { cursor: pointer; accent-color: var(--yellow); }
+  /* Ayarlar popup'i iki bolume ayrildi (Otomatik Alim/Satim + Telegram Mesajlari, 2026-12-09). */
+  .settings-section { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; }
+  .settings-section h4 { margin: 0 0 4px; font-size: 12px; color: var(--yellow); text-transform: uppercase; letter-spacing: .03em; }
+  .settings-section .sub { margin: 2px 0 4px; }
   #criteria-msg { font-size: 12px; color: var(--muted); }
 
   #paper-add-position {

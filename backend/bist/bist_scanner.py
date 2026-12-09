@@ -351,6 +351,12 @@ def _init_db() -> None:
             if "hourly_report_enabled" not in account_cols:
                 conn.execute("ALTER TABLE paper_account ADD COLUMN hourly_report_enabled INTEGER NOT NULL DEFAULT 1")
                 conn.commit()
+            # 'auto_enabled' - BIST otomatik alim anahtari (2026-12-09, Ayarlar).
+            # Varsayilan 1 = eski davranis (BIST'te otomatik alim acik). Kapaliyken
+            # acik pozisyonlarin cikis kurallari yine calisir.
+            if "auto_enabled" not in account_cols:
+                conn.execute("ALTER TABLE paper_account ADD COLUMN auto_enabled INTEGER NOT NULL DEFAULT 1")
+                conn.commit()
             # 'market' - BIST/USD sanal hesap ayrimi (2026-12-08). Mevcut
             # satirlarin hepsi BIST hesabina ait, varsayilan 'BIST'.
             if "market" not in cols:

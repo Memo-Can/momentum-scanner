@@ -1138,6 +1138,9 @@ def api_settings_criteria():
     hourly_report = data.get("hourly_report")
     if hourly_report is not None and not isinstance(hourly_report, bool):
         return jsonify({"error": "hourly_report alanı true/false olmalı"}), 400
+    bist_auto = data.get("bist_auto_enabled")
+    if bist_auto is not None and not isinstance(bist_auto, bool):
+        return jsonify({"error": "bist_auto_enabled alanı true/false olmalı"}), 400
     # ABD (USD hesabi) ayarlari - 2026-12-08, opsiyonel.
     us_auto = data.get("us_auto_enabled")
     if us_auto is not None and not isinstance(us_auto, bool):
@@ -1175,6 +1178,8 @@ def api_settings_criteria():
         settings.set_index_scope(index_scope)
     if hourly_report is not None:
         settings.set_hourly_report_enabled(hourly_report)
+    if bist_auto is not None:
+        settings.set_bist_auto_enabled(bist_auto)
     if us_auto is not None:
         settings.set_us_auto_enabled(us_auto)
     if us_index_scope is not None:

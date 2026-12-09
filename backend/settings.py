@@ -81,8 +81,8 @@ def get_paper_criteria() -> dict:
     conn = scanner.get_db_connection()
     try:
         row = conn.execute(
-            "SELECT buy_criteria, sell_criteria, notify_criteria, index_scope, hourly_report_enabled "
-            "FROM paper_account WHERE id = 1"
+            "SELECT buy_criteria, sell_criteria, notify_criteria, index_scope, hourly_report_enabled, "
+            "auto_enabled FROM paper_account WHERE id = 1"
         ).fetchone()
         if row is None:
             return {
@@ -91,6 +91,7 @@ def get_paper_criteria() -> dict:
                 "notify": list(scanner._DEFAULT_NOTIFY_ZONE),
                 "index_scope": scanner._DEFAULT_INDEX_SCOPE,
                 "hourly_report": True,
+                "bist_auto_enabled": True,
                 **_get_us_settings(conn),
             }
         return {
@@ -99,6 +100,7 @@ def get_paper_criteria() -> dict:
             "notify": [s for s in row["notify_criteria"].split(",") if s],
             "index_scope": row["index_scope"],
             "hourly_report": bool(row["hourly_report_enabled"]),
+            "bist_auto_enabled": bool(row["auto_enabled"]),
             **_get_us_settings(conn),
         }
     finally:
@@ -110,6 +112,18 @@ def _get_us_settings(conn) -> dict:
     if row is None:
         return {"us_auto_enabled": False, "us_index_scope": "ALL"}
     return {"us_auto_enabled": bool(row["auto_enabled"]), "us_index_scope": row["index_scope"]}
+
+
+def set_bist_auto_enabled(enabled: bool) -> None:
+    """BIST hesabinda otomatik alimi ac/kapa (2026-12-09). Varsayilan ACIK.
+    Kapaliyken acik BIST pozisyonlarinin cikis kurallari yine calisir."""
+    with scanner._DB_LOCK:
+        conn = scanner.get_db_connection()
+        try:
+            conn.execute("UPDATE paper_account SET auto_enabled = ? WHERE id = 1", (1 if enabled else 0,))
+            conn.commit()
+        finally:
+            conn.close()
 
 
 def set_us_auto_enabled(enabled: bool) -> None:
