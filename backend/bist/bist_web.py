@@ -736,6 +736,42 @@ _raw_history_locks = {}
 _raw_history_locks_guard = threading.Lock()
 RAW_HISTORY_CACHE_TTL = scanner.BIST_REFRESH_SECONDS - 5
 
+# Piyasa kapaliyken onbellek (2026-12-09): gece 06:43'te HLT grafigi acilinca
+# Yahoo "Too Many Requests" dondu - tarama donguleri o saatte zaten istek
+# atmiyordu, istegi grafik endpoint'i atti. Piyasa KAPALIYKEN cekilen gunluk
+# veri piyasa yeniden acilana kadar degismez, bu yuzden o veri 5 dakikada
+# bir degil, arada bir seans ACILMADIGI surece onbellekten verilir. Seans
+# acilip acilmadigi bu adimla ornekleniyor - en kisa seans (ABD, 6.5 saat)
+# bu adimdan cok daha uzun oldugu icin hicbir seans kacirilmaz.
+_MARKET_OPEN_SAMPLE_SECONDS = 30 * 60
+
+
+def _is_market_open_at(market: str, ts: float) -> bool:
+    # BIST'in is_market_open()'i naif yerel saat bekler, ABD'ninki naif saati
+    # yerel kabul edip New York'a cevirir - ikisine de ayni naif deger verilir.
+    moment = datetime.fromtimestamp(ts)
+    return us_market.is_us_market_open(moment) if market == "US" else scanner.is_market_open(moment)
+
+
+def _market_opened_between(market: str, start_ts: float, end_ts: float) -> bool:
+    ts = start_ts
+    while ts < end_ts:
+        if _is_market_open_at(market, ts):
+            return True
+        ts += _MARKET_OPEN_SAMPLE_SECONDS
+    return _is_market_open_at(market, end_ts)
+
+
+def _raw_history_fresh(cached, market: str) -> bool:
+    fetched_at, _hist, closed_at_fetch = cached
+    now = time.time()
+    if now - fetched_at < RAW_HISTORY_CACHE_TTL:
+        return True
+    # Piyasa ACIKKEN cekilen veri (son mum henuz kesinlesmemis) normal TTL'e
+    # tabi - sadece kapaliyken cekilen ve o zamandan beri seans acilmamis
+    # veri uzun sure gecerli.
+    return closed_at_fetch and not _market_opened_between(market, fetched_at, now)
+
 
 def _get_raw_history(ticker: str, market: str = "BIST"):
     # ABD hisseleri Yahoo'da soneksiz (AAPL), BIST'te ".IS" - onbellek anahtari
@@ -743,7 +779,7 @@ def _get_raw_history(ticker: str, market: str = "BIST"):
     yahoo_ticker = ticker if market == "US" else f"{ticker}.IS"
     ticker = yahoo_ticker
     cached = _raw_history_cache.get(ticker)
-    if cached and time.time() - cached[0] < RAW_HISTORY_CACHE_TTL:
+    if cached and _raw_history_fresh(cached, market):
         return cached[1]
 
     with _raw_history_locks_guard:
@@ -751,10 +787,25 @@ def _get_raw_history(ticker: str, market: str = "BIST"):
 
     with lock:
         cached = _raw_history_cache.get(ticker)
-        if cached and time.time() - cached[0] < RAW_HISTORY_CACHE_TTL:
+        if cached and _raw_history_fresh(cached, market):
             return cached[1]
-        hist = yf.Ticker(yahoo_ticker).history(period="1y", interval="1d", auto_adjust=False)
-        _raw_history_cache[ticker] = (time.time(), hist)
+        fetched_at = time.time()
+        try:
+            hist = yf.Ticker(yahoo_ticker).history(period="1y", interval="1d", auto_adjust=False)
+        except Exception as e:
+            # Yahoo hata verirse (rate-limit vb.) elde eski veri varsa 502
+            # yerine o gosterilir - onbellek GUNCELLENMEZ, sonraki istek
+            # tekrar dener.
+            if cached:
+                print(f"_get_raw_history({ticker}) Yahoo hatasi, eski veri kullaniliyor:", e)
+                return cached[1]
+            raise
+        if hist.empty and cached:
+            return cached[1]
+        # Bos sonuc (yfinance bazen hata yerine bos DataFrame dondurur) uzun
+        # sureli onbellege ALINMAZ - normal TTL ile tekrar denenir.
+        closed_at_fetch = not hist.empty and not _is_market_open_at(market, fetched_at)
+        _raw_history_cache[ticker] = (fetched_at, hist, closed_at_fetch)
         return hist
 
 
