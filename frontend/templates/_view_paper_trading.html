@@ -588,6 +588,8 @@ async function refreshPaperTrading() {
     if (Array.isArray(positions)) paperOpenTickers[market] = new Set(positions.map(p => p.ticker));
     if (Array.isArray(otherPositions)) paperOpenTickers[otherMarket] = new Set(otherPositions.map(p => p.ticker));
     updatePaperPositionButton();
+    // Hisse tablosundaki "alındı" rozeti (Isaret sutunu) acik pozisyonlara gore guncellensin.
+    if (typeof renderTable === 'function') renderTable();
     if (market !== paperMarket) return;
     renderPaperSummary(summary);
     renderPaperPositions(positions);

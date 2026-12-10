@@ -225,6 +225,8 @@
   .flag-cell:hover .flag-badge-empty { border-color: var(--yellow); color: var(--yellow); }
   .flag-badge-reliable { border: 1px solid var(--green); background: rgba(80, 200, 120, 0.12); }
   .flag-badge-unreliable { border: 1px solid var(--red); background: rgba(255, 92, 92, 0.12); }
+  /* Sanal Al-Sat'ta acik pozisyon ("alındı", 2026-12-10) - kullanici isaretinin yaninda. */
+  .flag-badge-held { border: 1px solid var(--yellow); background: rgba(240, 200, 60, 0.12); margin-left: 4px; }
 
   /* Hisse isareti/not duzenleme paneli (2026-11-09'da eklendi) - #ticker-flag-panel
      icindeki not kutusu, #paper-cash-input/.paper-amount-input ile AYNI
@@ -310,6 +312,22 @@
   }
   #paper-add-position:hover { opacity: 0.85; }
   #paper-add-position:disabled { background: none; border: 1px solid var(--border); color: var(--muted); cursor: default; opacity: 1; }
+
+  /* Hisse yorumu (yapay zeka, 2026-12-10). [hidden] kurali: bkz. CLAUDE.md "Bilinen tuzaklar". */
+  #ai-comment-btn {
+    background: none; border: 1px solid var(--yellow); color: var(--yellow);
+    border-radius: 6px; padding: 8px 14px; font-size: 13px; font-weight: 700;
+    cursor: pointer; margin: 4px 0 10px 6px;
+  }
+  #ai-comment-btn:hover { background: #1f2330; }
+  #ai-comment-btn:disabled { border-color: var(--border); color: var(--muted); cursor: default; }
+  #ai-comment {
+    display: block; white-space: pre-wrap; font-size: 13px; line-height: 1.5;
+    border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; margin: 0 0 12px;
+  }
+  #ai-comment[hidden] { display: none; }
+  #ai-comment.ai-error { color: var(--muted); }
+  #ai-comment .ai-disclaimer { margin-top: 8px; font-size: 11px; color: var(--muted); white-space: normal; }
 
   /* Sanal Al-Sat BIST/USD sekmesi (2026-12-08) - .tabs/.tab-btn deseni.
      Piyasaya ozel elemanlar hidden ile gizlenir; [hidden] kurali author

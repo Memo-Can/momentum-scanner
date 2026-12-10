@@ -49,6 +49,7 @@ import notification  # noqa: E402
 import bist_paper_trading as paper_trading  # noqa: E402
 import bist_scanner as scanner  # noqa: E402
 import bist_yahoo as yahoo  # noqa: E402
+import ia  # noqa: E402
 import settings  # noqa: E402
 import yfinance as yf  # noqa: E402
 
@@ -739,6 +740,57 @@ def api_set_ticker_flag(ticker: str):
                 r["ticker_note"] = note
                 break
     return jsonify({"status": "ok", "flag": flag, "note": note})
+
+
+# Hisse yorumu (yapay zeka, 2026-12-10) - is mantigi backend/ia.py'de.
+# Onbellek: (market, ticker) -> (taramanin updated_at'i, sonuc). Ayni hisse
+# ayni tarama dongusu icinde tekrar istenirse API'ye GIDILMEZ (maliyet);
+# tarama yenilenince (veri degisince) bir sonraki istek yeni yorum uretir.
+# Basarisiz sonuclar onbellege yazilmaz. Ayni anahtar icin ayni anda gelen
+# istekler tek bir API cagrisini bekler (_ai_comment_key_locks).
+_ai_comment_cache = {}
+_ai_comment_locks_guard = threading.Lock()
+_ai_comment_key_locks = {}
+
+
+@app.route("/api/ai-comment/<ticker>", methods=["POST"])
+@_login_required
+def api_ai_comment(ticker: str):
+    """Secili hisse icin yapay zeka yorumu. POST (GET degil): her cagri
+    ucretli bir API istegi tetikleyebildigi icin tarayici on-yuklemesi/
+    linkten tetiklenmesin diye. ?market=US ile ABD."""
+    ticker = ticker.strip().upper()
+    market = _resolve_scan_market()
+    # Diger /api/paper/* POST'lari gibi JSON zorunlu - cross-site form POST'u
+    # (CSRF) ile ucretli bir cagri tetiklenemesin diye (bkz. CLAUDE.md
+    # "Guvenlik sikilastirmalari").
+    if not request.is_json:
+        return jsonify({"error": "Content-Type application/json olmalı"}), 415
+    if not ia.is_available():
+        return jsonify({"error": "Yapay zeka paketi (anthropic) sunucuda kurulu değil."}), 503
+
+    state, lock = _scan_state(market)
+    with lock:
+        updated_at = state.get("updated_at")
+        row = next((dict(r) for r in state["rows"] if r["ticker"] == ticker), None)
+    if row is None or row.get("score") in (None, "BEKLIYOR"):
+        return jsonify({"error": "Bu hisse için henüz skor/indikatör verisi yok, yorum üretilemez."}), 400
+
+    key = (market, ticker)
+    with _ai_comment_locks_guard:
+        key_lock = _ai_comment_key_locks.setdefault(key, threading.Lock())
+    with key_lock:
+        cached = _ai_comment_cache.get(key)
+        if cached and cached[0] == updated_at:
+            return jsonify({**cached[1], "cached": True})
+
+        history_cutoff = (datetime.now() - timedelta(days=ia.HISTORY_DAYS + 5)).strftime("%Y-%m-%d 00:00:00")
+        history_rows = scanner.get_score_history(_db_key(ticker, market), history_cutoff)
+        result = ia.generate_stock_comment(row, market, history_rows)
+        if not result["ok"]:
+            return jsonify({"error": result["error"]}), 502
+        _ai_comment_cache[key] = (updated_at, result)
+        return jsonify({**result, "cached": False})
 
 
 @app.route("/api/market-indicators")

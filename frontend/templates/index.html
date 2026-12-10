@@ -138,6 +138,15 @@ const TICKER_FLAG_LABELS = {GUVENILIR: "Güvenilir", SIKINTILI: "Sorunlu"};
 // butonlari) gorsel dili taklit edildi. Isaretlenmis durumda (Guvenilir/
 // Sikintili) DOLU kenarlikli bir rozet (farkli renk) kullanilir - ikisi de
 // AYNI .flag-cell tiklama/hover davranisini (bkz. style.css) paylasir.
+// Sanal Al-Sat'ta acik pozisyonu olan hisse (2026-12-10) - kullanicinin
+// sectigi bir isaret DEGIL, acik pozisyonlardan (paperOpenTickers) otomatik
+// gelir; Isaret sutununda kullanici isaretinin yaninda gosterilir.
+function heldBadgeHtml(ticker) {
+  const set = paperOpenTickers[paperMarketFor(scanMarket)];
+  if (!set || !set.has(ticker)) return '';
+  return '<span class="flag-badge flag-badge-held" title="Sanal Al-Sat\'ta açık pozisyon var (alındı)">💼</span>';
+}
+
 function tickerFlagBadgeHtml(flag) {
   if (flag === 'GUVENILIR') return '<span class="flag-badge flag-badge-reliable">✅</span>';
   if (flag === 'SIKINTILI') return '<span class="flag-badge flag-badge-unreliable">⚠️</span>';

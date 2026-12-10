@@ -1060,6 +1060,21 @@ Gece 06:43'te HLT grafiği açılınca `api_indicators` Yahoo'dan "Too Many Requ
 - Durum process-içi bellekte (gunicorn TEK worker). Backfill script'leri ayrı process, kendi kopyaları var. `bist_terminal.py` de `fetch_with_retry` kullandığı için 429'da 15 dk boş döner.
 - **Doğrulama:** Yahoo mock'lu izole bir kontrol (sunucu açılmadan, modül import'undan önce duraklatma açılarak, böylece arka plan thread'leri Yahoo'ya gitmedi): duraklatmada fetch fonksiyonları istek atmadı; tarama mumu önbelleğe yazdı ve grafik ek istek atmadan oradan geldi; normal hata duraklatmadı, 429 duraklattı; önbellekte olmayan grafik 503, bayat önbellek 200; `_run_scan` duraklatmada çalışmadı; `/api/rows` 200 döndü. py_compile, 25 birim test ve `_view_graphic.html` `node --check` temiz. **Tarayıcıda test edilmedi, commit/VPS deploy yapılmadı.**
 
+## Hisse yorumu (yapay zeka, Claude API) - 2026-12-10
+
+Kullanıcı isteği: "hisse yorumu kısmını yapalım, back end altında ia.py dosyasına yazılsın."
+
+- **`backend/ia.py`** (yaprak modül, projeden hiçbir şey import ETMEZ; `anthropic` paketi yoksa `is_available()` False). Taramanın satırını (skor, bileşenler, RSI/BB%/ADX/RS, hacim, stop/hedef, endeks bayrakları, kullanıcı işareti/notu) + skor geçmişinin son 30 günün gün sonu özetini JSON olarak Claude'a gönderir. Sistem prompt'u: SADECE verilen sayıları yorumla, haber/fiyat uydurma, al/sat tavsiyesi verme, düz metin 120-220 kelime. Yasal uyarı (`DISCLAIMER`) modelden değil uygulamadan gelir.
+- Model `AI_MODEL` env (varsayılan `claude-opus-5-5`), `AI_EFFORT` env (varsayılan `low`). Opus 5.5 gibi destekleyen modellerde `fallbacks="default"` (beta `server-side-fallback-2026-07-01`) ile ret durumunda sunucu tarafı yedek model. İstemci `timeout=60s, max_retries=1` - gunicorn `--timeout 180`'in altında kalsın diye (yoksa worker öldürülüp bellek-içi state sıfırlanır). Hatalar Türkçe mesaja çevrilir, exception fırlatılmaz.
+- **`POST /api/ai-comment/<ticker>?market=`** (`@_login_required`, JSON zorunlu - CSRF bariyeri). İskelet (`BEKLIYOR`) satırlara 400. Önbellek `(market, ticker)` -> taramanın `updated_at`'i: aynı tarama döngüsünde tekrar istek API'ye gitmez; anahtar başına kilit (aynı anda iki tık = tek çağrı); başarısız sonuç önbelleğe yazılmaz.
+- **Frontend (`_view_graphic.html`):** "Açık Pozisyon Olarak Ekle"nin yanında "AI Yorumu" butonu + `#ai-comment` kutusu (login-only). Metin `textContent` ile basılır (HTML yorumlanmaz). Hisse/piyasa değişince sıfırlanır, geç gelen eski yanıt `aiCommentRequestId` ile atılır.
+- **Kurulum:** `requirements.txt`'e `anthropic>=2.19,<3.0`. VPS'te `pip install -r requirements.txt` + systemd'ye `Environment=ANTHROPIC_API_KEY=...` + `daemon-reload` + restart. Anahtar yoksa buton hata mesajı gösterir, uygulamanın geri kalanı etkilenmez.
+- **Doğrulama:** SDK 2.19 imzaları geçici bir venv'de `inspect` ile doğrulandı (`fallbacks` `"default"` kabul ediyor), `ia.py` sahte istemciyle denendi (NaN/None alanlar ayıklanıyor, günlük özet doğru), şablonlar login/misafir render edilip script'ler `node --check` temiz, CSS `{`/`}` 232/232, 25 birim test geçti. **Gerçek API çağrısı, tarayıcı testi, commit ve deploy yapılmadı.**
+
+## İşaret sütununda "alındı" rozeti (💼, 2026-12-10)
+
+Kullanıcı isteği: Sanal Al-Sat'ta alınmış bir hisse listede belli olsun. Kullanıcının seçtiği bir işaret DEĞİL - `index.html: heldBadgeHtml()` tablonun piyasasına göre (`paperMarketFor(scanMarket)`) `paperOpenTickers`'ta açık pozisyonu olan hisselere, kullanıcı işaret rozetinin yanında 💼 rozeti (`.flag-badge-held`) ekler. `refreshPaperTrading()` her döngüde ve yan paneldeki "Açık Pozisyon Olarak Ekle" alımı sonrası `renderTable()` çağrılır, rozet hemen güncellenir. Backend değişikliği yok, sadece login olana (İşaret sütunu zaten login-only). Pozisyon kapanınca rozet bir sonraki `refreshPaperTrading()`'de kalkar.
+
 ## Bilinen tuzaklar / dersler (tekrar düşmemek için)
 
 - **Yahoo rate-limit:** Tam piyasa (~628 hisse × 3 istek/hisse) taraması art arda/sık yapılınca `YFRateLimitError` ve "Invalid Crumb" hatalarına yol açıyor. Hem yerel sandbox hem VPS bunu yaşadı. Büyük hacimli canlı test yapmadan önce düşün; gerçekten gerekliyse VPS'in kendi (genelde daha "temiz") IP'sinden doğal 5 dakikalık döngülerle gözlemle, art arda patlamalar yapma.

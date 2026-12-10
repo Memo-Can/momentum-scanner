@@ -4,6 +4,8 @@
     <h2 id="side-ticker">-</h2>
     {% if logged_in %}
     <button id="paper-add-position" type="button">Açık Pozisyon Olarak Ekle</button>
+    <button id="ai-comment-btn" type="button" title="Taramanın bu hisse için ürettiği verileri yapay zekaya yorumlatır">AI Yorumu</button>
+    <div id="ai-comment" hidden></div>
     {% endif %}
     <div class="sub" id="side-sub" title="Büyütmek için tıklayın">3 aylık günlük mum</div>
     <div id="chart-group">
@@ -168,10 +170,75 @@ async function addPaperPositionFromChart(ticker) {
     if (!res.ok) { alert(data.error || 'Alım başarısız.'); return; }
     paperOpenTickers[market].add(ticker);
     updatePaperPositionButton();
+    if (typeof renderTable === 'function') renderTable();
     if (typeof refreshPaperTrading === 'function') refreshPaperTrading();
   } catch (e) {
     alert('Alım başarısız.');
   }
+}
+
+// Hisse yorumu (yapay zeka, 2026-12-10) - backend/ia.py + /api/ai-comment.
+// Sadece login olana (butonlar yukaridaki HTML'de login kontrolu icinde).
+// Metin textContent ile yazilir (model ciktisi HTML olarak yorumlanmaz).
+// Hisse/piyasa degisince sifirlanir; gec gelen eski yanit aiCommentRequestId
+// ile atilir (chartRequestId ile ayni desen).
+let aiCommentRequestId = 0;
+
+function resetAiComment() {
+  aiCommentRequestId++;
+  const btn = document.getElementById('ai-comment-btn');
+  const box = document.getElementById('ai-comment');
+  if (!btn || !box) return;
+  btn.disabled = false;
+  btn.textContent = 'AI Yorumu';
+  box.hidden = true;
+  box.textContent = '';
+  box.classList.remove('ai-error');
+}
+
+async function requestAiComment() {
+  const btn = document.getElementById('ai-comment-btn');
+  const box = document.getElementById('ai-comment');
+  if (!btn || !box || !selectedTicker) return;
+  const ticker = selectedTicker;
+  const myId = ++aiCommentRequestId;
+  btn.disabled = true;
+  btn.textContent = 'Yorum hazırlanıyor...';
+  box.hidden = false;
+  box.classList.remove('ai-error');
+  box.textContent = 'Yapay zeka verileri yorumluyor, bu birkaç saniye ile yarım dakika sürebilir...';
+  try {
+    const res = await fetch(`/api/ai-comment/${encodeURIComponent(ticker)}?market=${scanMarket}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const data = await res.json();
+    if (myId !== aiCommentRequestId) return;
+    if (!res.ok) {
+      box.classList.add('ai-error');
+      box.textContent = data.error || 'Yorum alınamadı.';
+      return;
+    }
+    box.textContent = data.text;
+    const note = document.createElement('div');
+    note.className = 'ai-disclaimer';
+    note.textContent = `${data.disclaimer} · ${(data.generated_at || '').slice(0, 16)}`;
+    box.appendChild(note);
+  } catch (e) {
+    if (myId !== aiCommentRequestId) return;
+    box.classList.add('ai-error');
+    box.textContent = 'Yorum alınamadı.';
+  } finally {
+    if (myId === aiCommentRequestId) {
+      btn.disabled = false;
+      btn.textContent = 'AI Yorumunu Yenile';
+    }
+  }
+}
+
+if (LOGGED_IN) {
+  document.getElementById('ai-comment-btn').addEventListener('click', requestAiComment);
 }
 
 function updatePaperPositionButton() {
@@ -782,6 +849,7 @@ function clearChartSeries() {
 // chartRequestId arttirilarak gecersiz kilinir.
 function clearSelectedTicker() {
   selectedTicker = null;
+  resetAiComment();
   chartRequestId++;
   document.getElementById('side-empty').style.display = '';
   document.getElementById('side-content').style.display = 'none';
@@ -793,6 +861,8 @@ async function selectTicker(ticker) {
   document.getElementById('side-empty').style.display = 'none';
   document.getElementById('side-content').style.display = 'block';
   document.getElementById('side-ticker').textContent = ticker;
+  if (ticker !== document.getElementById('side-ticker').dataset.aiTicker) resetAiComment();
+  document.getElementById('side-ticker').dataset.aiTicker = ticker;
   updatePaperPositionButton();
   // URL'nin sonuna secili hisseyi kucuk harfle ekler (orn. #thyao) - sayfa
   // yeniden yuklendiginde ayni hisseyi otomatik acabilmek icin (asagida) ve
