@@ -21,6 +21,7 @@ Her 5 dakikada bir Yahoo Finance'ten BIST hisse verisi çekilip; EMA(9/21), MACD
 - **Mobil uygulama (Android):** Web sitesini saran bir WebView (push bildirimi artık Telegram üzerinden, bkz. yukarı).
 - **Sinyal/skor geçmişi (SQLite):** Zamanla "Skor gerçekten işe yarıyor mu" diye kendi verinle değerlendirebilmen için.
 - **Sanal Al-Sat (paper trading):** 1.000.000 TL sanal bakiye, GÜÇLÜ AL'a yeni geçen hisseleri otomatik "satın alır", swing stop/hedef ya da GÜÇLÜ SAT'a dönüş ya da süre aşımıyla "satar" — Skor'un gerçek performansını ölçmek için (gerçek para değil).
+- **Yapay zeka hisse yorumu:** Grafik panelindeki "AI Yorumu" butonu, taramanın o hisse için ürettiği verileri (skor ve bileşenleri, RSI/BB%/ADX/RS, hacim, stop/hedef, son 30 günün skor geçmişi) Claude'a (Anthropic API, varsayılan model Claude Haiku 5.5) gönderip kısa bir Türkçe teknik yorum alır. Model sadece verilen sayıları yorumlar, haber/fiyat uydurmaz, al/sat tavsiyesi vermez; her yorumun altında "yatırım tavsiyesi değildir" uyarısı var. Yorumlar veritabanına kaydedilir (aynı tarama verisi için ikinci ücretli çağrı yapılmaz), token ve tahmini maliyet Yönetici Paneli'nde izlenir. Sadece giriş yapan kullanıcıya açık.
 
 ## Mimari (özet — ayrıntı için `CLAUDE.md`)
 
@@ -37,6 +38,7 @@ backend/
   notification.py        → Telegram bildirim gönderimi
   settings.py            → Ayarlar ekranının iş katmanı
   admin.py               → Yönetici Paneli'nin iş katmanı
+  ia.py                  → yapay zeka hisse yorumu (Claude API çağrısı + prompt)
   data/                  → momentum_scanner.db (SQLite) — "veritabanı"
 frontend/
   templates/index.html   → tek sayfalık web UI
@@ -56,6 +58,7 @@ mobile/                  → Expo/React Native Android uygulaması
 | **pandas** (`pandas>=3.0,<4.0`) | Zaman serisi işleme — kapanış fiyatlarından EMA/MACD/RSI/Bollinger/ADX gibi indikatörlerin hesaplanması, `rolling()`/`pct_change()` gibi fonksiyonlarla. |
 | **sqlite3** (Python stdlib, pip bağımlılığı değil) | Dosya tabanlı veritabanı — skor geçmişi, sinyal logu, Sanal Al-Sat tabloları, kullanıcı ayarları. WAL (Write-Ahead Log) modunda, çoklu okuyucu + tek yazarın birbirini bloklamadan çalışması için. |
 | **werkzeug** (Flask'ın bağımlılığı, ayrı pip paketi değil) | `ProxyFix` middleware (nginx arkasında gerçek istemci IP'sini görmek için) ve `generate_password_hash`/`check_password_hash` (admin şifresi) buradan geliyor. |
+| **anthropic** (`anthropic>=2.19,<3.0`) | Resmi Anthropic Python SDK'sı — "AI Yorumu" için Claude API çağrısı (`ia.py`). Model `AI_MODEL` ortam değişkeniyle değiştirilebilir (varsayılan `claude-haiku-5-5`). Paket kurulu değilse ya da API anahtarı yoksa sadece bu özellik kapanır, uygulamanın geri kalanı etkilenmez. |
 | **urllib** (stdlib) | Telegram Bot API'ye mesaj göndermek için — ekstra bir HTTP kütüphanesi (örn. `requests`) kullanılmadı, stdlib yeterli görüldü. |
 
 ### Frontend — sunucu taraflı render + sade JavaScript
@@ -82,6 +85,7 @@ mobile/                  → Expo/React Native Android uygulaması
 - **Domain:** `momentumscanner.com.tr` (hosting.com.tr üzerinden alındı).
 - **Veri kaynağı:** Yahoo Finance (`yfinance`, resmi olmayan API — rate-limit riskine dikkat, bkz. `CLAUDE.md`).
 - **Push bildirimleri:** Telegram bot API (2026-10'da Firebase Cloud Messaging'in yerini aldı).
+- **Yapay zeka:** Anthropic Claude API — VPS'te `ANTHROPIC_API_KEY` ortam değişkeni (systemd servisinde) ile, lokalde `ant auth login` girişiyle.
 
 ## Proje geçmişi (özet)
 
@@ -100,6 +104,7 @@ Proje `usd-info` adıyla başlayıp `momentum-scanner`'a taşındı ve kapsamı 
 11. CSV "veritabanı" → SQLite'a geçiş: canlı CSV dosyası RAM'i doldurmaya başlamıştı (sınırlı VPS belleği + her başlangıçta tamamının belleğe okunması), tek bir `momentum_scanner.db` + indeksli sorgular ile değiştirildi (Ekim 2026)
 12. Sanal Al-Sat (paper trading) simülasyonu eklendi: Skor sisteminin gerçek edge'ini ölçmek için 1.000.000 TL sanal bakiyeyle otomatik al-sat (Ekim 2026)
 13. Push bildirimleri Firebase'den Telegram'a taşındı: kurulum/bakım yükü çok daha az, mobil app'e (APK/EAS) bağımlılık kalktı (Ekim 2026)
+14. Yapay zeka desteği: grafik panelinde Claude ile hisse yorumu, yorumların kalıcı kaydı ve Yönetici Paneli'nde kullanım/maliyet takibi (Aralık 2026)
 
 ## Bilinmesi gerekenler
 
