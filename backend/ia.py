@@ -12,7 +12,8 @@ Kurulum:
   - pip install anthropic   (requirements.txt'te)
   - ANTHROPIC_API_KEY ortam degiskeni (VPS'te systemd Environment= satiri).
     Lokalde `ant auth login` profili de olur - SDK ikisini de kendisi bulur.
-  - Istege bagli: AI_MODEL (varsayilan claude-opus-5-5), AI_EFFORT (varsayilan low).
+  - Istege bagli: AI_MODEL (varsayilan claude-haiku-5-5 - 2026-12-11'de Opus 5.5'ten
+    maliyet icin degistirildi), AI_EFFORT (varsayilan low).
 Paket kurulu degilse ya da kimlik bilgisi yoksa ozellik sessizce devre disi
 kalir, uygulamanin geri kalani etkilenmez.
 
@@ -35,11 +36,12 @@ try:
 except ImportError:  # paket kurulu degil -> ozellik kapali
     anthropic = None
 
-AI_MODEL = os.environ.get("AI_MODEL") or "claude-opus-5-5"
+AI_MODEL = os.environ.get("AI_MODEL") or "claude-haiku-5-5"
 AI_EFFORT = os.environ.get("AI_EFFORT") or "low"
 
 # Ret (refusal) durumunda API'nin ayni istegi baska modelde tekrar
 # calistirmasi (server-side fallback) - sadece bunu destekleyen modellerde.
+# Haiku 5.5'te yok: ret olursa kullaniciya "yorum uretmedi" mesaji doner.
 _FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5"}
 _FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
@@ -53,8 +55,14 @@ HISTORY_DAYS = 30
 # Tahmini maliyet icin (USD / 1M token: giris, cikis). Burada olmayan bir
 # model kullanilirsa (AI_MODEL degistirilirse ya da fallback baska modele
 # giderse) maliyet hesaplanmaz, sadece token sayilari kaydedilir.
+# Haiku 5.5: 100K token'a kadar olan prompt'larda $0.10/$0.50, ustunde
+# $0.50/$2.50 (bizim prompt'lar birkac bin token, pratikte hep ilk kademe).
 _PRICES_PER_MTOK = {
+    "claude-haiku-5-5": (0.10, 0.50),
     "claude-opus-5-5": (4.0, 20.0),
+}
+_LONG_PROMPT_PRICES_PER_MTOK = {
+    "claude-haiku-5-5": (100_000, 0.50, 2.50),
 }
 
 DISCLAIMER = "Bu yorum yapay zeka tarafından tarama verilerinden üretilmiştir, yatırım tavsiyesi değildir."
@@ -146,14 +154,33 @@ def is_available() -> bool:
     return anthropic is not None
 
 
+def _credential_source():
+    """Hangi kimlik bilgisinin kullanilacagi: "env" (ANTHROPIC_API_KEY - VPS),
+    "profile" (lokalde `ant auth login` profili) ya da None. Sadece dosyanin
+    VAR olduguna bakar, icerigini okumaz; profilin suresi dolmussa cagri
+    yine kimlik hatasi verir (cozum: `ant auth login`)."""
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        return "env"
+    config_dir = os.environ.get("ANTHROPIC_CONFIG_DIR") or os.path.expanduser("~/.config/anthropic")
+    profile = os.environ.get("ANTHROPIC_PROFILE")
+    if not profile:
+        try:
+            with open(os.path.join(config_dir, "active_config")) as f:
+                profile = f.read().strip()
+        except OSError:
+            profile = None
+    if profile and os.path.isfile(os.path.join(config_dir, "credentials", f"{profile}.json")):
+        return "profile"
+    return None
+
+
 def get_status() -> dict:
-    """Yonetici Paneli icin yapilandirma durumu - API'ye istek ATMAZ.
-    key_configured sadece ANTHROPIC_API_KEY ortam degiskenine bakar (lokaldeki
-    `ant auth login` profilini gormez; o durumda False gorunur ama cagri
-    yine calisabilir)."""
+    """Yonetici Paneli icin yapilandirma durumu - API'ye istek ATMAZ."""
+    source = _credential_source()
     return {
         "package_installed": anthropic is not None,
-        "key_configured": bool(os.environ.get("ANTHROPIC_API_KEY")),
+        "key_configured": source is not None,
+        "credential_source": source,
         "model": AI_MODEL,
         "effort": AI_EFFORT,
     }
@@ -165,6 +192,9 @@ def _usage_of(response) -> dict:
     output_tokens = getattr(usage, "output_tokens", None) or 0
     model = getattr(response, "model", None) or AI_MODEL
     price = _PRICES_PER_MTOK.get(model)
+    long_tier = _LONG_PROMPT_PRICES_PER_MTOK.get(model)
+    if long_tier and input_tokens > long_tier[0]:
+        price = long_tier[1:]
     cost = None
     if price:
         cost = round((input_tokens * price[0] + output_tokens * price[1]) / 1_000_000, 6)

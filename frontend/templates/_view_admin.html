@@ -57,12 +57,14 @@ function fmtAiCost(v) {
 function renderAdminAiStats(ai) {
   if (!ai) return '';
   const ready = ai.package_installed && ai.key_configured;
-  const keyText = !ai.package_installed ? 'Paket Kurulu Değil' : (ai.key_configured ? 'Kurulu' : 'API Anahtarı Yok');
+  const keyText = !ai.package_installed ? 'Paket Kurulu Değil'
+    : (ai.credential_source === 'env' ? 'Kurulu (API Anahtarı)'
+    : (ai.credential_source === 'profile' ? 'Kurulu (ant profili)' : 'API Anahtarı Yok'));
   const u = ai.usage || {};
   const today = u.today || {};
   const month = u.last_30_days || {};
   return `
-    <div class="stat" title="ANTHROPIC_API_KEY ortam değişkeni. Lokalde ant auth login profili kullanılıyorsa burada 'Yok' görünebilir.">Yapay Zeka<b class="${ready ? 'pos' : 'neg'}">${escapeHtml(keyText)}</b></div>
+    <div class="stat" title="VPS: ANTHROPIC_API_KEY ortam değişkeni. Lokal: ant auth login profili (süresi dolduysa yorum kimlik hatası verir, ant auth login ile yenileyin).">Yapay Zeka<b class="${ready ? 'pos' : 'neg'}">${escapeHtml(keyText)}</b></div>
     <div class="stat">AI Modeli<b>${escapeHtml(ai.model || '-')} (${escapeHtml(ai.effort || '-')})</b></div>
     <div class="stat">AI Yorumu Bugün / 30 Gün<b>${today.calls ?? 0} / ${month.calls ?? 0}</b></div>
     <div class="stat" title="Son 30 gün giriş / çıkış token">AI Token (30 Gün)<b>${(month.input_tokens ?? 0).toLocaleString('tr-TR')} / ${(month.output_tokens ?? 0).toLocaleString('tr-TR')}</b></div>
