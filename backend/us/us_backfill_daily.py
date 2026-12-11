@@ -67,7 +67,7 @@ def compute_daily_rows(ticker: str, hist, benchmark_pct, existing_dates: set):
     key = us.US_KEY_PREFIX + ticker
 
     rows = []
-    for ts in closes.index:
+    for ts in   .index:
         date_str = ts.strftime("%Y-%m-%d")
         if date_str < BACKFILL_START or date_str in existing_dates:
             continue

@@ -20,7 +20,9 @@ Guvenlik/maliyet: model SADECE bizim verdigimiz sayilari yorumlar (haber/
 fiyat uydurmasin diye sistem prompt'u bunu acikca yasaklar). Kullaniciya ait
 hicbir kisisel bilgi gonderilmez - sadece hisse kodu ve tarama verileri.
 Cagri basina maliyet bist_web.py'deki onbellekle sinirlanir (ayni hisse,
-ayni tarama dongusu = tek cagri).
+ayni tarama dongusu = tek cagri). Basarili yorumlar token/tahmini maliyetle
+birlikte ai_comments tablosuna yazilir (bist_scanner.save_ai_comment) -
+restart sonrasi da gosterilir, kullanim Yonetici Paneli'nde ozetlenir.
 """
 
 import json
@@ -47,6 +49,13 @@ MAX_TOKENS = 16000
 REQUEST_TIMEOUT_SECONDS = 60.0
 MAX_RETRIES = 1
 HISTORY_DAYS = 30
+
+# Tahmini maliyet icin (USD / 1M token: giris, cikis). Burada olmayan bir
+# model kullanilirsa (AI_MODEL degistirilirse ya da fallback baska modele
+# giderse) maliyet hesaplanmaz, sadece token sayilari kaydedilir.
+_PRICES_PER_MTOK = {
+    "claude-opus-5-5": (4.0, 20.0),
+}
 
 DISCLAIMER = "Bu yorum yapay zeka tarafından tarama verilerinden üretilmiştir, yatırım tavsiyesi değildir."
 
@@ -137,9 +146,35 @@ def is_available() -> bool:
     return anthropic is not None
 
 
+def get_status() -> dict:
+    """Yonetici Paneli icin yapilandirma durumu - API'ye istek ATMAZ.
+    key_configured sadece ANTHROPIC_API_KEY ortam degiskenine bakar (lokaldeki
+    `ant auth login` profilini gormez; o durumda False gorunur ama cagri
+    yine calisabilir)."""
+    return {
+        "package_installed": anthropic is not None,
+        "key_configured": bool(os.environ.get("ANTHROPIC_API_KEY")),
+        "model": AI_MODEL,
+        "effort": AI_EFFORT,
+    }
+
+
+def _usage_of(response) -> dict:
+    usage = getattr(response, "usage", None)
+    input_tokens = getattr(usage, "input_tokens", None) or 0
+    output_tokens = getattr(usage, "output_tokens", None) or 0
+    model = getattr(response, "model", None) or AI_MODEL
+    price = _PRICES_PER_MTOK.get(model)
+    cost = None
+    if price:
+        cost = round((input_tokens * price[0] + output_tokens * price[1]) / 1_000_000, 6)
+    return {"input_tokens": input_tokens, "output_tokens": output_tokens, "cost_usd": cost}
+
+
 def generate_stock_comment(row: dict, market: str, history_rows) -> dict:
     """Hisse yorumu uretir. Donus: {"ok": bool, "text": str|None,
-    "error": str|None, "model": str, "generated_at": str}. Hicbir durumda
+    "error": str|None, "model": str, "generated_at": str, "disclaimer": str,
+    "usage": {input_tokens, output_tokens, cost_usd} (sadece API yanit verdiyse)}. Hicbir durumda
     exception firlatmaz - hata mesaji kullaniciya gosterilecek Turkce metindir,
     teknik detay sadece sunucu loguna (print) yazilir."""
     result = {"ok": False, "text": None, "error": None, "model": AI_MODEL,
@@ -190,6 +225,9 @@ def generate_stock_comment(row: dict, market: str, history_rows) -> dict:
         return result
 
     result["model"] = getattr(response, "model", AI_MODEL) or AI_MODEL
+    # Ret/bos yanitta da token harcanmis olabilir ama sadece basarili
+    # yorumlar kaydedildigi icin usage yalnizca basari durumunda kullanilir.
+    result["usage"] = _usage_of(response)
     if response.stop_reason == "refusal":
         result["error"] = "Model bu hisse için yorum üretmedi."
         return result

@@ -667,6 +667,7 @@ def api_admin_status():
         scan_state=state_snapshot,
         scan_failure_count=_scan_failure_count,
         scan_health_alert_active=_scan_health_alert_sent,
+        ai_status={**ia.get_status(), "usage": scanner.get_ai_usage_summary()},
     ))
 
 
@@ -779,18 +780,51 @@ def api_ai_comment(ticker: str):
     key = (market, ticker)
     with _ai_comment_locks_guard:
         key_lock = _ai_comment_key_locks.setdefault(key, threading.Lock())
+    db_key = _db_key(ticker, market)
     with key_lock:
         cached = _ai_comment_cache.get(key)
         if cached and cached[0] == updated_at:
             return jsonify({**cached[1], "cached": True})
+        # Restart sonrasi bellek-ici onbellek bos - ayni tarama verisi icin
+        # zaten kaydedilmis bir yorum varsa API'ye tekrar gidilmez.
+        saved = scanner.get_latest_ai_comment(db_key)
+        if saved and updated_at and saved["scan_updated_at"] == updated_at:
+            return jsonify({**_saved_ai_comment_json(saved), "cached": True})
 
         history_cutoff = (datetime.now() - timedelta(days=ia.HISTORY_DAYS + 5)).strftime("%Y-%m-%d 00:00:00")
-        history_rows = scanner.get_score_history(_db_key(ticker, market), history_cutoff)
+        history_rows = scanner.get_score_history(db_key, history_cutoff)
         result = ia.generate_stock_comment(row, market, history_rows)
         if not result["ok"]:
             return jsonify({"error": result["error"]}), 502
+        try:
+            scanner.save_ai_comment(db_key, result, updated_at)
+        except Exception as e:  # kayit hatasi yorumu kullanicidan esirgemesin
+            print(f"AI yorumu kaydedilemedi hatasi: {e}")
         _ai_comment_cache[key] = (updated_at, result)
         return jsonify({**result, "cached": False})
+
+
+def _saved_ai_comment_json(saved: dict) -> dict:
+    return {"ok": True, "text": saved["text"], "model": saved["model"],
+            "generated_at": saved["timestamp"], "disclaimer": ia.DISCLAIMER}
+
+
+@app.route("/api/ai-comment/<ticker>", methods=["GET"])
+@_login_required
+def api_ai_comment_latest(ticker: str):
+    """Hissenin en son kaydedilmis yorumu - API'ye (ucretli) GITMEZ, sadece
+    DB'den okur. Yan panel hisse secilince bunu gosterir; 'stale' True ise
+    yorum daha eski bir tarama verisinden uretilmistir."""
+    ticker = ticker.strip().upper()
+    market = _resolve_scan_market()
+    saved = scanner.get_latest_ai_comment(_db_key(ticker, market))
+    if not saved:
+        return jsonify({"comment": None})
+    state, lock = _scan_state(market)
+    with lock:
+        updated_at = state.get("updated_at")
+    return jsonify({"comment": {**_saved_ai_comment_json(saved),
+                                "stale": saved["scan_updated_at"] != updated_at}})
 
 
 @app.route("/api/market-indicators")

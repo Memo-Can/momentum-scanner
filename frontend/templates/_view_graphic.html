@@ -220,11 +220,7 @@ async function requestAiComment() {
       box.textContent = data.error || 'Yorum alınamadı.';
       return;
     }
-    box.textContent = data.text;
-    const note = document.createElement('div');
-    note.className = 'ai-disclaimer';
-    note.textContent = `${data.disclaimer} · ${(data.generated_at || '').slice(0, 16)}`;
-    box.appendChild(note);
+    renderAiCommentText(box, data, false);
   } catch (e) {
     if (myId !== aiCommentRequestId) return;
     box.classList.add('ai-error');
@@ -234,6 +230,36 @@ async function requestAiComment() {
       btn.disabled = false;
       btn.textContent = 'AI Yorumunu Yenile';
     }
+  }
+}
+
+function renderAiCommentText(box, data, stale) {
+  box.classList.remove('ai-error');
+  box.textContent = data.text;
+  const note = document.createElement('div');
+  note.className = 'ai-disclaimer';
+  const when = (data.generated_at || '').slice(0, 16);
+  note.textContent = `${data.disclaimer} · ${when}` + (stale ? ' · daha eski tarama verisinden üretildi, güncel yorum için yenileyin' : '');
+  box.appendChild(note);
+}
+
+// Hisse secilince en son kaydedilmis yorumu gosterir (GET, ucretli API
+// cagrisi YAPMAZ - sadece DB'den okur). Yorum yoksa kutu kapali kalir.
+async function loadSavedAiComment(ticker) {
+  const btn = document.getElementById('ai-comment-btn');
+  const box = document.getElementById('ai-comment');
+  if (!btn || !box) return;
+  const myId = aiCommentRequestId;
+  try {
+    const res = await fetch(`/api/ai-comment/${encodeURIComponent(ticker)}?market=${scanMarket}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (myId !== aiCommentRequestId || !data.comment) return;
+    box.hidden = false;
+    renderAiCommentText(box, data.comment, data.comment.stale);
+    btn.textContent = 'AI Yorumunu Yenile';
+  } catch (e) {
+    // kayitli yorum gosterilemezse sessizce gec - buton yine calisir
   }
 }
 
@@ -850,6 +876,7 @@ function clearChartSeries() {
 function clearSelectedTicker() {
   selectedTicker = null;
   resetAiComment();
+  delete document.getElementById('side-ticker').dataset.aiTicker;
   chartRequestId++;
   document.getElementById('side-empty').style.display = '';
   document.getElementById('side-content').style.display = 'none';
@@ -861,7 +888,10 @@ async function selectTicker(ticker) {
   document.getElementById('side-empty').style.display = 'none';
   document.getElementById('side-content').style.display = 'block';
   document.getElementById('side-ticker').textContent = ticker;
-  if (ticker !== document.getElementById('side-ticker').dataset.aiTicker) resetAiComment();
+  if (ticker !== document.getElementById('side-ticker').dataset.aiTicker) {
+    resetAiComment();
+    if (LOGGED_IN) loadSavedAiComment(ticker);
+  }
   document.getElementById('side-ticker').dataset.aiTicker = ticker;
   updatePaperPositionButton();
   // URL'nin sonuna secili hisseyi kucuk harfle ekler (orn. #thyao) - sayfa

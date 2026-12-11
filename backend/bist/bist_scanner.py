@@ -39,7 +39,7 @@ import os
 import sqlite3
 import sys
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 
 # backend/bist/ icindeki dosyalar backend/'de KALAN modulleri (notification.py)
 # bulabilsin diye ust dizin sys.path'e eklenir (2026-11-14'te eklendi, bkz.
@@ -269,6 +269,23 @@ def _init_db() -> None:
                     note TEXT,
                     updated_at TEXT NOT NULL
                 );
+
+                -- Hisse yorumu (yapay zeka, 2026-12-11): her basarili cagri
+                -- bir satir. ticker anahtari skor tablolariyla ayni (ABD icin
+                -- 'US:' onekli). Token sayilari + tahmini maliyet Yonetici
+                -- Paneli'ndeki kullanim ozeti icin.
+                CREATE TABLE IF NOT EXISTS ai_comments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    ticker TEXT NOT NULL,
+                    scan_updated_at TEXT,
+                    model TEXT,
+                    text TEXT NOT NULL,
+                    input_tokens INTEGER,
+                    output_tokens INTEGER,
+                    cost_usd REAL
+                );
+                CREATE INDEX IF NOT EXISTS idx_ai_comments_ticker_ts ON ai_comments(ticker, timestamp);
                 """
             )
             conn.commit()
@@ -534,6 +551,63 @@ def set_ticker_flag(ticker: str, flag, note) -> None:
         finally:
             conn.close()
     _ticker_flags_cache[ticker] = (flag, note)
+
+
+def save_ai_comment(ticker: str, result: dict, scan_updated_at) -> None:
+    """Basarili bir yapay zeka yorumunu (ia.generate_stock_comment() sonucu)
+    kaydeder. ticker: DB anahtari (ABD icin 'US:' onekli)."""
+    usage = result.get("usage") or {}
+    with _DB_LOCK:
+        conn = get_db_connection()
+        try:
+            conn.execute(
+                "INSERT INTO ai_comments (timestamp, ticker, scan_updated_at, model, text, "
+                "input_tokens, output_tokens, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (result.get("generated_at") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                 ticker, scan_updated_at, result.get("model"), result["text"],
+                 usage.get("input_tokens"), usage.get("output_tokens"), usage.get("cost_usd")),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_latest_ai_comment(ticker: str):
+    """Bir hissenin en son kaydedilmis yorumu (yoksa None) - API'ye gitmez."""
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT timestamp, scan_updated_at, model, text FROM ai_comments "
+            "WHERE ticker = ? ORDER BY id DESC LIMIT 1",
+            (ticker,),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_ai_usage_summary() -> dict:
+    """Yonetici Paneli icin: bugun ve son 30 gun yorum sayisi/token/tahmini
+    maliyet (cost_usd fiyati bilinmeyen modellerde NULL, toplamlara girmez)."""
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d 00:00:00")
+    month = (now - timedelta(days=30)).strftime("%Y-%m-%d 00:00:00")
+    conn = get_db_connection()
+    try:
+        out = {}
+        for key, since in (("today", today), ("last_30_days", month)):
+            r = conn.execute(
+                "SELECT COUNT(*) AS calls, COALESCE(SUM(input_tokens), 0) AS input_tokens, "
+                "COALESCE(SUM(output_tokens), 0) AS output_tokens, SUM(cost_usd) AS cost_usd "
+                "FROM ai_comments WHERE timestamp >= ?",
+                (since,),
+            ).fetchone()
+            out[key] = dict(r)
+        last = conn.execute("SELECT timestamp FROM ai_comments ORDER BY id DESC LIMIT 1").fetchone()
+        out["last_call_at"] = last["timestamp"] if last else None
+        return out
+    finally:
+        conn.close()
 
 
 def backfill_score_since() -> dict:

@@ -100,7 +100,7 @@ def format_uptime_tr(seconds: float) -> str:
     return "1 dakikadan az"
 
 
-def build_admin_status(*, process_start_time, scan_state, scan_failure_count, scan_health_alert_active) -> dict:
+def build_admin_status(*, process_start_time, scan_state, scan_failure_count, scan_health_alert_active, ai_status=None) -> dict:
     """Yonetici Paneli popup'inin (bkz. _view_admin.html) tek veri kaynagi -
     bist_web.py'nin kendi topladigi anlik state'i (parametreler)
     paketleyip doner. HICBIR yeni Yahoo istegi/DB sorgusu YAPMAZ, sadece
@@ -119,4 +119,6 @@ def build_admin_status(*, process_start_time, scan_state, scan_failure_count, sc
         "consecutive_scan_failures": scan_failure_count,
         "scan_health_alert_active": scan_health_alert_active,
         "telegram_configured": bool(notification.TELEGRAM_BOT_TOKEN and notification.TELEGRAM_CHAT_ID),
+        # ia.get_status() + bist_scanner.get_ai_usage_summary(), bist_web.py toplar.
+        "ai": ai_status,
     }

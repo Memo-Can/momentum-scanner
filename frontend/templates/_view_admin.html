@@ -43,6 +43,31 @@ function renderAdminStatus(data) {
     <div class="stat">Ardışık Tarama Hatası<b class="${failureCount > 0 ? 'neg' : 'pos'}">${failureCount}</b></div>
     <div class="stat">Sağlık Uyarısı<b class="${data.scan_health_alert_active ? 'neg' : 'pos'}">${data.scan_health_alert_active ? 'Aktif' : 'Yok'}</b></div>
     <div class="stat">Telegram<b class="${data.telegram_configured ? 'pos' : 'neg'}">${data.telegram_configured ? 'Kurulu' : 'Kurulu Değil'}</b></div>
+    ${renderAdminAiStats(data.ai)}
+  `;
+}
+
+// Yapay zeka (hisse yorumu) durumu + kullanim ozeti - backend/ia.py +
+// bist_scanner.get_ai_usage_summary(). Maliyet tahminidir (ia.py'deki fiyat
+// tablosundan), fiyati bilinmeyen modelde '-' gorunur.
+function fmtAiCost(v) {
+  return (v === null || v === undefined) ? '-' : `$${Number(v).toFixed(2)}`;
+}
+
+function renderAdminAiStats(ai) {
+  if (!ai) return '';
+  const ready = ai.package_installed && ai.key_configured;
+  const keyText = !ai.package_installed ? 'Paket Kurulu Değil' : (ai.key_configured ? 'Kurulu' : 'API Anahtarı Yok');
+  const u = ai.usage || {};
+  const today = u.today || {};
+  const month = u.last_30_days || {};
+  return `
+    <div class="stat" title="ANTHROPIC_API_KEY ortam değişkeni. Lokalde ant auth login profili kullanılıyorsa burada 'Yok' görünebilir.">Yapay Zeka<b class="${ready ? 'pos' : 'neg'}">${escapeHtml(keyText)}</b></div>
+    <div class="stat">AI Modeli<b>${escapeHtml(ai.model || '-')} (${escapeHtml(ai.effort || '-')})</b></div>
+    <div class="stat">AI Yorumu Bugün / 30 Gün<b>${today.calls ?? 0} / ${month.calls ?? 0}</b></div>
+    <div class="stat" title="Son 30 gün giriş / çıkış token">AI Token (30 Gün)<b>${(month.input_tokens ?? 0).toLocaleString('tr-TR')} / ${(month.output_tokens ?? 0).toLocaleString('tr-TR')}</b></div>
+    <div class="stat" title="Tahmini, Anthropic faturası esas alınmalı">AI Maliyet Bugün / 30 Gün<b>${fmtAiCost(today.cost_usd)} / ${fmtAiCost(month.cost_usd)}</b></div>
+    <div class="stat">Son AI Yorumu<b title="${escapeHtml(u.last_call_at || '')}">${u.last_call_at ? fmtRelativeTime(u.last_call_at) : '-'}</b></div>
   `;
 }
 
